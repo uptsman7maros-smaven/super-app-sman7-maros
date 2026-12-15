@@ -1,5 +1,6 @@
 import { PAGE_SIZE } from "../constants";
 import { SchoolLetterheadPreview } from "../../../components/shared/SchoolLetterheadPicker";
+import { getSchoolLetterhead } from "../../../services/masterDataService";
 import type { AcademicYearOption, ClassOption, KbRow, QueryFilters, SchoolHeader, SectionConfig, StudentOption } from "../types";
 import ReportActions from "./ReportActions";
 
@@ -67,7 +68,7 @@ export default function DataTable({
   return (
     <section className="kb-panel kb-data-panel">
       <header className="kb-print-header">
-        <SchoolLetterheadPreview letterhead={schoolHeader} />
+        <SchoolLetterheadPreview letterhead={getSchoolLetterhead(schoolHeader, schoolHeader.layout)} />
         <h2>{config.key === "Catatan BK" ? "Agenda Harian Bimbingan dan Konseling" : `Laporan ${config.key}`}</h2>
       </header>
       <div className="kb-panel-heading">

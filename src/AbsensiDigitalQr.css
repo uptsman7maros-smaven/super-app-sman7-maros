@@ -467,6 +467,7 @@
 }
 
 .attendance-page .attendance-schedule-fields label,
+.attendance-page .attendance-teacher-schedule-form label,
 .attendance-page .attendance-closure-form label {
   display: grid;
   min-width: 0;
@@ -477,6 +478,8 @@
 }
 
 .attendance-page .attendance-schedule-fields input,
+.attendance-page .attendance-teacher-schedule-form input,
+.attendance-page .attendance-teacher-schedule-form select,
 .attendance-page .attendance-closure-form input {
   width: 100%;
   min-width: 0;
@@ -489,6 +492,8 @@
 }
 
 .attendance-page .attendance-schedule-fields input:focus,
+.attendance-page .attendance-teacher-schedule-form input:focus,
+.attendance-page .attendance-teacher-schedule-form select:focus,
 .attendance-page .attendance-closure-form input:focus {
   outline: none;
   border-color: #087f66;
@@ -497,6 +502,77 @@
 
 .attendance-page .attendance-schedule-note {
   margin: 12px 0;
+}
+
+.attendance-page .attendance-teacher-schedule-manager {
+  display: grid;
+  gap: 12px;
+  margin-top: 17px;
+  padding-top: 15px;
+  border-top: 1px solid #e7ebf2;
+}
+
+.attendance-page .attendance-teacher-schedule-manager > div:first-child {
+  display: grid;
+  gap: 3px;
+}
+
+.attendance-page .attendance-teacher-schedule-manager > div:first-child strong {
+  color: #26334e;
+  font-size: .9rem;
+}
+
+.attendance-page .attendance-teacher-schedule-manager > div:first-child small,
+.attendance-page .attendance-teacher-schedule-list small {
+  color: #6f7a94;
+  font-size: .79rem;
+  line-height: 1.5;
+}
+
+.attendance-page .attendance-teacher-schedule-form {
+  display: grid;
+  grid-template-columns: minmax(190px, 1.3fr) repeat(3, minmax(130px, .8fr)) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.attendance-page .attendance-teacher-schedule-list {
+  display: grid;
+  gap: 7px;
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attendance-page .attendance-teacher-schedule-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid #e6eaf2;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.attendance-page .attendance-teacher-schedule-list li > span,
+.attendance-page .attendance-teacher-schedule-list li > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.attendance-page .attendance-teacher-schedule-list li > span {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attendance-page .attendance-teacher-schedule-list strong {
+  color: #34415d;
+  font-size: .82rem;
 }
 
 .attendance-page .attendance-closure-manager {
@@ -581,6 +657,7 @@
   }
 
   .attendance-page .attendance-schedule-fields,
+  .attendance-page .attendance-teacher-schedule-form,
   .attendance-page .attendance-closure-form {
     grid-template-columns: 1fr;
   }
@@ -588,6 +665,15 @@
   .attendance-page .attendance-schedule-fields > .attendance-primary,
   .attendance-page .attendance-closure-form > button {
     width: 100%;
+  }
+
+  .attendance-page .attendance-teacher-schedule-list li {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .attendance-page .attendance-teacher-schedule-list li > div > button {
+    flex: 1;
   }
 
   .attendance-page .attendance-qr-active {
@@ -600,9 +686,268 @@
   }
 }
 
+.attendance-page .attendance-staff-qr-settings,
+.attendance-page .attendance-staff-qr-scan {
+  display: grid;
+  gap: 16px;
+  padding: clamp(18px, 3vw, 26px);
+  border: 1px solid #d5eee5;
+  border-radius: 20px;
+  background: linear-gradient(125deg, #f1fbf7, #f8fbff);
+}
+
+.attendance-page .attendance-staff-qr-heading,
+.attendance-page .attendance-staff-qr-card-heading,
+.attendance-page .attendance-staff-qr-scan-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.attendance-page .attendance-staff-qr-heading h2 {
+  margin: 5px 0 6px;
+  color: #17213d;
+  font-size: clamp(1.05rem, 2vw, 1.35rem);
+}
+
+.attendance-page .attendance-staff-qr-heading p,
+.attendance-page .attendance-staff-qr-card p {
+  margin: 0;
+  color: #64748b;
+  font-size: .82rem;
+  line-height: 1.5;
+}
+
+.attendance-page .attendance-staff-qr-mode,
+.attendance-page .attendance-staff-qr-controls > label {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  color: #475569;
+  font-size: .8rem;
+  font-weight: 750;
+}
+
+.attendance-page .attendance-staff-qr-mode {
+  max-width: 420px;
+}
+
+.attendance-page .attendance-staff-qr-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.attendance-page .attendance-staff-qr-card {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #dce9e5;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.attendance-page .attendance-staff-qr-card-heading {
+  width: 100%;
+  align-items: center;
+}
+
+.attendance-page .attendance-staff-qr-card-heading h3 {
+  margin: 0;
+  color: #172033;
+  font-size: 1rem;
+}
+
+.attendance-page .attendance-staff-qr-status {
+  flex: 0 0 auto;
+  padding: 6px 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: .7rem;
+  font-weight: 800;
+}
+
+.attendance-page .attendance-staff-qr-status.is-active {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.attendance-page .attendance-staff-qr-image {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 13px;
+  background: #fff;
+  color: #475569;
+  font: inherit;
+  font-size: .75rem;
+  font-weight: 750;
+  cursor: zoom-in;
+}
+
+.attendance-page .attendance-staff-qr-image svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.attendance-page .attendance-staff-qr-placeholder {
+  display: grid;
+  place-items: center;
+  width: 196px;
+  min-height: 196px;
+  padding: 14px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 13px;
+  color: #64748b;
+  font-size: .8rem;
+  text-align: center;
+}
+
+.attendance-page .attendance-staff-qr-code {
+  display: grid;
+  width: 100%;
+  gap: 7px;
+  padding: 12px;
+  border: 1px solid #dfe7f3;
+  border-radius: 12px;
+  background: #f8faff;
+}
+
+.attendance-page .attendance-staff-qr-code > span {
+  color: #64718c;
+  font-size: .68rem;
+  font-weight: 800;
+  letter-spacing: .09em;
+}
+
+.attendance-page .attendance-staff-qr-code code {
+  overflow-wrap: anywhere;
+  color: #1d2b4a;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: .82rem;
+  font-weight: 750;
+  user-select: all;
+}
+
+.attendance-page .attendance-staff-qr-code button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+.attendance-page .attendance-staff-qr-controls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid #dce9e5;
+}
+
+.attendance-page .attendance-staff-qr-manual-toggle {
+  display: flex !important;
+  grid-template-columns: none !important;
+  align-items: center;
+  gap: 8px !important;
+}
+
+.attendance-page .attendance-staff-qr-manual-toggle input {
+  width: 18px !important;
+  height: 18px;
+}
+
+.attendance-page .attendance-staff-qr-save {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.attendance-page .attendance-staff-qr-save small,
+.attendance-page .attendance-staff-qr-scan-heading small {
+  color: #64748b;
+  line-height: 1.5;
+}
+
+.attendance-page .attendance-staff-qr-scan-heading {
+  align-items: center;
+}
+
+.attendance-page .attendance-staff-qr-scan-heading > div {
+  display: grid;
+  gap: 4px;
+}
+
+.attendance-page .attendance-staff-qr-scan-heading > span {
+  color: #64748b;
+  font-size: .75rem;
+}
+
+.attendance-page .attendance-staff-qr-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.attendance-page .attendance-staff-qr-status-grid > div {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid #dce9e5;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.attendance-page .attendance-staff-qr-status-grid strong {
+  color: #172033;
+  font-size: .82rem;
+}
+
+.attendance-page .attendance-staff-qr-status-grid span {
+  color: #047857;
+  font-size: .82rem;
+  font-weight: 800;
+}
+
+.attendance-page .attendance-staff-qr-status-grid small {
+  color: #64748b;
+  font-size: .72rem;
+}
+
+@media (max-width: 800px) {
+  .attendance-page .attendance-staff-qr-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .attendance-page .attendance-staff-qr-grid,
+  .attendance-page .attendance-staff-qr-status-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .attendance-page .attendance-staff-qr-heading,
+  .attendance-page .attendance-staff-qr-save {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .attendance-page .attendance-staff-qr-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .attendance-page .attendance-qr-expand {
   display: grid;
   justify-items: center;
+  width: min(100%, 240px);
+  max-width: 100%;
   gap: 8px;
   padding: 12px;
   border: 1px solid #e6eaf4;
@@ -741,10 +1086,63 @@
   user-select: all;
 }
 
+.attendance-qr-confirmation-dialog {
+  justify-items: stretch;
+  text-align: left;
+}
+
+.attendance-qr-confirmation-dialog > .attendance-qr-eyebrow,
+.attendance-qr-confirmation-dialog > h2,
+.attendance-qr-confirmation-dialog > p {
+  text-align: center;
+}
+
+.attendance-qr-confirmation-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 4px 0;
+}
+
+.attendance-qr-confirmation-details > div {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 11px 12px;
+  border: 1px solid #e6eaf2;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.attendance-qr-confirmation-details dt {
+  color: #64748b;
+  font-size: .73rem;
+  font-weight: 750;
+}
+
+.attendance-qr-confirmation-details dd {
+  min-width: 0;
+  margin: 0;
+  color: #172033;
+  font-size: .88rem;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+
+.attendance-qr-confirmation-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 4px;
+}
+
 @media (max-width: 620px) {
   .attendance-qr-modal-backdrop { padding: 10px; }
   .attendance-qr-modal { gap: 9px; padding: 24px 16px 18px; border-radius: 18px; }
   .attendance-qr-modal-code { width: min(100%, 350px); padding: 8px; }
+  .attendance-qr-confirmation-details { grid-template-columns: minmax(0, 1fr); }
+  .attendance-qr-confirmation-actions { flex-direction: column-reverse; }
+  .attendance-qr-confirmation-actions button { width: 100%; }
 
   .attendance-page .attendance-status-picker {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -769,4 +1167,52 @@
   .attendance-page .attendance-self-qr {
     display: none !important;
   }
+}
+
+.attendance-page .attendance-personal-status {
+  display: grid;
+  gap: 11px;
+  margin: 0 0 15px;
+  padding: 14px;
+  border: 1px solid #dfe7f3;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.attendance-page .attendance-personal-status > label {
+  display: grid;
+  gap: 7px;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.attendance-page .attendance-absence-qr-card {
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  padding: 14px;
+  border: 1px solid #d5eee5;
+  border-radius: 13px;
+  background: #f7fcfa;
+}
+
+.attendance-page .attendance-absence-qr-card strong {
+  color: #087f66;
+  font-size: 13px;
+  text-align: center;
+}
+
+.attendance-page .attendance-absence-qr-card svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.attendance-page .attendance-absence-qr-card code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: #1d2b4a;
+  font-family: Consolas, "Courier New", monospace;
+  font-weight: 750;
+  text-align: center;
 }

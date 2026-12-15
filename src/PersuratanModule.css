@@ -158,6 +158,7 @@
 .letter-app .requester-identity-card span{color:#7d8ba0;font-size:10px}
 .letter-app .letter-approval-hint{margin:0;padding:10px 12px;border-radius:9px;background:#fff8e9;color:#926513;font-size:10px;line-height:1.55}
 .letter-app .request-live-preview{position:sticky;top:106px;max-height:calc(100vh - 128px);overflow:auto}
+.letter-app .request-preview-letterhead-control{max-width:320px;margin:0 0 16px}
 .letter-app .live-preview-badge{display:flex;align-items:center;gap:6px;color:#278662;font-size:9px;font-weight:800}
 .letter-app .live-preview-badge i,.letter-app .module-status i{width:7px;height:7px;border-radius:50%;background:#20b77a;box-shadow:0 0 0 3px #20b77a20}
 .letter-app .letter-preview-empty{display:flex;min-height:300px;align-items:center;justify-content:center;flex-direction:column;gap:10px;border:1px dashed #dfe4f1;border-radius:12px;color:#93a0b3}
@@ -286,15 +287,15 @@
 @media print{
   @page{margin:0}
   body{margin:0!important;background:#fff!important}
-  body>*:not(#letter-print-portal){display:none!important}
+  body:has(#letter-print-portal)>:not(#letter-print-portal){display:none!important}
   #letter-print-portal{display:block!important;position:static!important;width:210mm!important;height:auto!important;overflow:visible!important;opacity:1!important;visibility:visible!important;background:#fff!important;color:#000!important}
   #letter-print-portal[data-paper-size="F4"]{width:215mm!important}
   #letter-print-portal,#letter-print-portal *{visibility:visible!important;animation:none!important;box-shadow:none!important;text-shadow:none!important}
   #letter-print-portal .letter-print-app{box-sizing:border-box!important;display:block!important;width:210mm!important;min-width:210mm!important;max-width:210mm!important;min-height:0!important;margin:0!important;background:#fff!important;color:#000!important;font-family:"Times New Roman",serif!important}
   #letter-print-portal .letter-print-app-f4{width:215mm!important;min-width:215mm!important;max-width:215mm!important}
   #letter-print-portal .letter-print-content{display:block!important;height:auto!important;overflow:visible!important}
-  #letter-print-portal .letter-paper{box-sizing:border-box!important;display:block!important;width:210mm!important;height:297mm!important;min-height:297mm!important;max-height:297mm!important;max-width:none!important;margin:0!important;box-shadow:none!important;transform:none!important;overflow:hidden!important;background:#fff!important;color:#000!important}
-  #letter-print-portal .letter-print-app-f4 .letter-paper{width:215mm!important;height:330mm!important;min-height:330mm!important;max-height:330mm!important}
+  #letter-print-portal .letter-paper{box-sizing:border-box!important;display:block!important;width:210mm!important;min-height:297mm!important;height:auto!important;max-height:none!important;max-width:none!important;margin:0!important;box-shadow:none!important;transform:none!important;overflow:visible!important;background:#fff!important;color:#000!important}
+  #letter-print-portal .letter-print-app-f4 .letter-paper{width:215mm!important;min-height:330mm!important;height:auto!important;max-height:none!important}
   #letter-print-portal .letter-print-sheet:not(:last-child){break-after:page!important;page-break-after:always!important}
   #letter-print-portal .letter-document-render,#letter-print-portal .letter-template-body{color:#000;font-family:"Times New Roman",serif;font-size:12pt;line-height:1.5}
   #letter-print-portal .letter-template-body th,#letter-print-portal .letter-template-body td{font-family:inherit;font-size:inherit;line-height:inherit}
@@ -471,6 +472,23 @@
 .letter-app .disposition-status-completed{background:#dcf7ed;color:#0b805c}
 .letter-app .disposition-instruction{margin:14px 0 6px;color:#435970;font-size:11px;line-height:1.6;white-space:pre-wrap}
 .letter-app .disposition-meta{margin:0;color:#8293a5;font-size:10px;line-height:1.6}
+.letter-app .disposition-print-button{margin-top:12px}
+.letter-app .disposition-print-sheet h1{margin:24px 0 18px;text-align:center;font-size:16pt;letter-spacing:.08em}
+.letter-app .letter-print-content .disposition-print-table{width:100%;margin:0 0 18px;border-collapse:collapse}
+.letter-app .letter-print-content .disposition-print-table th,.letter-app .letter-print-content .disposition-print-table td{padding:7px 8px;border:1px solid #222;text-align:left;vertical-align:top}
+.letter-app .letter-print-content .disposition-print-table th{width:18%;font-weight:700}
+.letter-app .letter-print-content .disposition-print-table td{width:32%}
+.letter-app .disposition-print-section{margin:0 0 14px;break-inside:avoid}
+.letter-app .disposition-print-section h2{margin:0 0 6px;padding-bottom:4px;border-bottom:1px solid #555;font-size:12pt}
+.letter-app .disposition-print-section p{margin:0;white-space:pre-wrap}
+.letter-app .disposition-print-instruction{min-height:44px}
+.letter-app .disposition-print-note{min-height:52px;padding:8px;border:1px solid #555}
+.letter-app .disposition-print-section small{display:block;margin-top:6px}
+.letter-app .disposition-print-signatures{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:30px;break-inside:avoid;text-align:center}
+.letter-app .disposition-print-signatures div{display:flex;min-height:110px;flex-direction:column;align-items:center}
+.letter-app .disposition-print-signatures strong{font-size:10pt}
+.letter-app .disposition-print-signatures span{margin-top:8px;font-size:9pt}
+.letter-app .disposition-print-signatures i{width:80%;height:44px;margin-top:auto;border-bottom:1px solid #222}
 .letter-app .disposition-follow-up{display:grid;grid-template-columns:minmax(150px,.7fr) minmax(220px,2fr) auto;align-items:end;gap:12px;margin-top:14px;padding-top:13px;border-top:1px solid var(--line)}
 .letter-app .disposition-follow-up label{display:flex;flex-direction:column;gap:6px;color:#5f7185;font-size:10px;font-weight:700}
 .letter-app .disposition-follow-up select,.letter-app .disposition-follow-up textarea{width:100%;border:1px solid #e1e8f0;border-radius:8px;background:#fbfcfe;padding:10px;color:#2c4056;font:inherit;font-size:11px}

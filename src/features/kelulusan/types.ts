@@ -1,0 +1,93 @@
+export type GraduationStatus = "LULUS" | "TIDAK_LULUS" | "DITUNDA";
+
+export type GraduationCampaign = {
+  id: string;
+  academic_year_id: string;
+  title: string;
+  school_year_label: string;
+  release_at: string;
+  is_published: boolean;
+  sk_number: string;
+  sk_date: string | null;
+  skl_number_prefix: string;
+  headmaster_name: string;
+  headmaster_nip: string;
+  headmaster_message: string;
+  conduct_notice: string;
+  allow_skl_download: boolean;
+  tte_enabled: boolean;
+  tte_code: string;
+  skl_template_html?: string;
+  skl_letterhead_slot?: "1" | "2" | "3";
+  skl_paper_size?: "A4" | "F4";
+  skl_fields_schema?: unknown[];
+};
+
+export type GraduationRecord = {
+  id: string;
+  campaign_id: string;
+  student_id: string;
+  user_id: string | null;
+  student_name: string;
+  birth_info: string;
+  birth_place?: string;
+  nis: string | null;
+  nisn: string;
+  class_name: string;
+  program_name: string;
+  status: GraduationStatus;
+  skl_number: string;
+  skl_issue_date: string | null;
+  average_score: number | null;
+  grades_json: { subject: string; score: number | string | null; group?: string; notes?: string }[];
+  verification_token: string;
+  viewed_at: string | null;
+  skl_downloaded_at: string | null;
+  counseling_note: string;
+  tte_status?: "BELUM_DIMINTA" | "MENUNGGU_TTE" | "SUDAH_DITANDATANGANI" | "GAGAL";
+  tte_request_id?: string | null;
+  tte_signed_html?: string | null;
+};
+
+export type GraduationPortal = {
+  eligible: boolean;
+  message: string;
+  server_now: string;
+  is_published: boolean;
+  released: boolean;
+  campaign: GraduationCampaign | null;
+  student: {
+    id: string;
+    full_name: string;
+    nis: string | null;
+    nisn: string;
+    class_name: string;
+    birth_date: string | null;
+    program_name: string | null;
+  } | null;
+  school: {
+    school_name: string;
+    npsn: string;
+    school_address: string | null;
+    logo_url: string | null;
+    letterhead: string;
+    logo_url_2: string;
+    letterhead_2: string;
+    province_logo_url: string;
+    letterhead_1_government_font_size_pt?: number;
+    letterhead_1_department_font_size_pt?: number;
+    letterhead_1_school_name_font_size_pt?: number;
+    letterhead_1_address_font_size_pt?: number;
+    letterhead_2_government_font_size_pt?: number;
+    letterhead_2_department_font_size_pt?: number;
+    letterhead_2_school_name_font_size_pt?: number;
+    letterhead_2_address_font_size_pt?: number;
+    letterhead_3_government_font_size_pt?: number;
+    letterhead_3_department_font_size_pt?: number;
+    letterhead_3_school_name_font_size_pt?: number;
+    letterhead_3_address_font_size_pt?: number;
+    principal_name: string | null;
+    principal_nip: string | null;
+  } | null;
+  record: GraduationRecord | null;
+};

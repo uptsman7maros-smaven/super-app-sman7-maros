@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAutoDismissMessage } from "./hooks/useAutoDismissMessage";
 import { getValidSupabaseSession, supabase } from "./lib/supabase";
 import * as XLSX from "xlsx";
 import jsQR from "jsqr";
@@ -12,7 +13,13 @@ import { QRCodeSVG } from "qrcode.react";
 import type { SchoolUser } from "./context/school-context";
 import { useSchoolContext } from "./context/useSchoolContext";
 import { SchoolLetterheadPicker, SchoolLetterheadPreview } from "./components/shared/SchoolLetterheadPicker";
-import { getSchoolLetterhead, type LetterheadSlot } from "./services/masterDataService";
+import {
+  getSchoolLetterhead,
+  getSchoolLetterheadFontSizeStyle,
+  type LetterheadFontSizeKey,
+  type LetterheadSlot,
+  type SchoolLetterhead,
+} from "./services/masterDataService";
 import { normalizeSubjectName } from "./services/subjectCatalog";
 
 type AttendanceStatus = "hadir" | "sakit" | "izin" | "terlambat" | "alpa" | "pulang";
@@ -38,14 +45,17 @@ type AttendanceQrSession = {
   attendance_date: string;
   expires_at: string | null;
   token_expires_at: string;
+  server_now: string;
 };
 type AttendanceQrSubmission = {
-  session_type: AttendanceQrSessionType;
+  session_type: AttendanceQrSessionType | null;
   subject: string | null;
-  attendance_status: "hadir" | "terlambat" | "pulang" | "izin" | "sakit";
+  attendance_status: "hadir" | "terlambat" | "alpa" | "pulang" | "izin" | "sakit";
   attendance_date: string;
   already_recorded: boolean;
   qr_record_id: string | null;
+  accepted?: boolean;
+  message?: string | null;
 };
 type AttendanceScheduleSettings = {
   automation_enabled: boolean;
@@ -56,17 +66,90 @@ type AttendanceScheduleSettings = {
   departure_scan_from: string;
   departure_qr_duration_minutes: number;
   bk_alert_at: string;
+  staff_qr_mode: "automatic" | "manual";
+  staff_arrival_qr_start: string;
+  staff_arrival_qr_end: string;
+  staff_departure_qr_start: string;
+  staff_departure_qr_end: string;
+  staff_arrival_qr_manual_enabled: boolean;
+  staff_departure_qr_manual_enabled: boolean;
+  teacher_late_tolerance_minutes: number;
+  teacher_absent_after: string;
 };
-type AttendanceSchoolClosure = { school_date: string; description: string };
+type StaffAttendanceQrState = {
+  staff_qr_mode: "automatic" | "manual";
+  arrival_start: string;
+  arrival_end: string;
+  departure_start: string;
+  departure_end: string;
+  arrival_manual_enabled: boolean;
+  departure_manual_enabled: boolean;
+  arrival_token: string | null;
+  departure_token: string | null;
+  server_now: string;
+};
+type AttendanceSchoolClosure = {
+  school_date: string;
+  description: string;
+  syncedFromDataInduk?: boolean;
+};
 type StudentAttendanceQr = {
   session_type: "school_arrival" | "school_departure";
   token: string;
   expires_at: string;
 };
+type StudentAttendanceQrStatus = {
+  status: "active" | "non_school_day" | "arrival_recorded" | "departure_recorded"
+    | "not_started" | "arrival_ended" | "schedule_ended" | "unavailable"
+    | "location_required" | "outside_geofence" | "geofence_unavailable";
+  message: string;
+  qrs: StudentAttendanceQr[];
+  server_now: string;
+  location_verified: boolean;
+};
+const studentAttendanceQrStatuses = new Set<string>([
+  "active", "non_school_day", "arrival_recorded", "departure_recorded",
+  "not_started", "arrival_ended", "schedule_ended", "unavailable",
+  "location_required", "outside_geofence", "geofence_unavailable",
+]);
 type AdminBroadcastQr = {
   session_id: string;
   token: string;
   expires_at: string;
+};
+type AttendanceQrPreview = {
+  title: string;
+  token: string;
+  value: string;
+  copyValue: string;
+  expires_at: string;
+};
+type AttendanceQrConfirmation = {
+  token: string;
+  source: "student" | "staff" | "absence";
+  session_type: AttendanceQrSessionType;
+  subject: string | null;
+  class_name: string | null;
+  teacher_name: string | null;
+  attendance_status: AttendanceQrSubmission["attendance_status"];
+  attendance_date: string;
+  server_now: string;
+  absence_note?: string | null;
+};
+type AttendanceLocation = { latitude: number; longitude: number };
+type AttendanceTeacher = { id: string; nip: string; full_name: string };
+type AttendanceTeacherSchedule = {
+  id: string;
+  teacher_id: string;
+  weekday: number;
+  start_time: string;
+  subject: string;
+};
+type AttendanceTeacherScheduleDraft = Omit<AttendanceTeacherSchedule, "id"> & { id: string | null };
+type AttendanceAbsenceQrReceipt = {
+  token: string;
+  status: "izin" | "sakit";
+  attendance_date: string;
 };
 type HomeroomWeeklyAttendanceRow = {
   class_id: string;
@@ -85,12 +168,21 @@ type HomeroomWeeklyAttendanceRow = {
 const initialAttendanceSchedule: AttendanceScheduleSettings = {
   automation_enabled: false,
   arrival_start_time: "06:00",
-  arrival_ontime_until: "07:30",
-  arrival_absent_at: "10:00",
+  arrival_ontime_until: "07:45",
+  arrival_absent_at: "09:00",
   arrival_qr_duration_minutes: 240,
   departure_scan_from: "15:40",
   departure_qr_duration_minutes: 120,
   bk_alert_at: "16:00",
+  staff_qr_mode: "automatic",
+  staff_arrival_qr_start: "06:30",
+  staff_arrival_qr_end: "13:00",
+  staff_departure_qr_start: "14:00",
+  staff_departure_qr_end: "23:59",
+  staff_arrival_qr_manual_enabled: false,
+  staff_departure_qr_manual_enabled: false,
+  teacher_late_tolerance_minutes: 10,
+  teacher_absent_after: "13:00",
 };
 type AttendanceQrExportRecord = {
   attendance_date: string;
@@ -116,17 +208,32 @@ function isAttendanceQrSession(value: unknown): value is AttendanceQrSession {
     && (session.teacher_name === null || typeof session.teacher_name === "string")
     && typeof session.attendance_date === "string"
     && (session.expires_at === null || typeof session.expires_at === "string")
-    && typeof session.token_expires_at === "string";
+    && typeof session.token_expires_at === "string"
+    && typeof session.server_now === "string";
 }
 function isAttendanceQrSubmission(value: unknown): value is AttendanceQrSubmission {
   if (!value || typeof value !== "object") return false;
   const result = value as Record<string, unknown>;
-  return (result.session_type === "school_arrival" || result.session_type === "school_departure" || result.session_type === "subject")
+  const hasSessionType = result.session_type === "school_arrival"
+    || result.session_type === "school_departure"
+    || result.session_type === "subject";
+  const isRejectedStaffResult = result.accepted === false && typeof result.message === "string";
+  return (hasSessionType || isRejectedStaffResult)
     && (result.subject === null || typeof result.subject === "string")
-    && (result.attendance_status === "hadir" || result.attendance_status === "terlambat" || result.attendance_status === "pulang" || result.attendance_status === "izin" || result.attendance_status === "sakit")
+    && (result.attendance_status === "hadir" || result.attendance_status === "terlambat" || result.attendance_status === "alpa" || result.attendance_status === "pulang" || result.attendance_status === "izin" || result.attendance_status === "sakit")
     && typeof result.attendance_date === "string"
     && typeof result.already_recorded === "boolean"
-    && (result.qr_record_id === null || typeof result.qr_record_id === "string");
+    && (result.qr_record_id === null || typeof result.qr_record_id === "string")
+    && (result.accepted === undefined || typeof result.accepted === "boolean")
+    && (result.message === undefined || result.message === null || typeof result.message === "string");
+}
+function isAttendanceQrStatus(value: unknown): value is AttendanceQrSubmission["attendance_status"] {
+  return value === "hadir"
+    || value === "terlambat"
+    || value === "alpa"
+    || value === "pulang"
+    || value === "izin"
+    || value === "sakit";
 }
 const isStudentAttendanceQr = (value: unknown): value is StudentAttendanceQr => {
   if (!value || typeof value !== "object") return false;
@@ -135,6 +242,43 @@ const isStudentAttendanceQr = (value: unknown): value is StudentAttendanceQr => 
     && typeof session.token === "string"
     && typeof session.expires_at === "string";
 };
+function isStudentAttendanceQrStatus(value: unknown): value is StudentAttendanceQrStatus {
+  if (!value || typeof value !== "object") return false;
+  const result = value as Record<string, unknown>;
+  return typeof result.status === "string"
+    && studentAttendanceQrStatuses.has(result.status)
+    && typeof result.message === "string"
+    && typeof result.server_now === "string"
+    && typeof result.location_verified === "boolean"
+    && Array.isArray(result.qrs)
+    && result.qrs.every(isStudentAttendanceQr);
+}
+function isStaffAttendanceQrState(value: unknown): value is StaffAttendanceQrState {
+  if (!value || typeof value !== "object") return false;
+  const state = value as Record<string, unknown>;
+  return (state.arrival_token === null || typeof state.arrival_token === "string")
+    && (state.departure_token === null || typeof state.departure_token === "string")
+    && typeof state.server_now === "string"
+    && typeof state.staff_qr_mode === "string"
+    && (state.staff_qr_mode === "automatic" || state.staff_qr_mode === "manual")
+    && typeof state.arrival_start === "string"
+    && typeof state.arrival_end === "string"
+    && typeof state.departure_start === "string"
+    && typeof state.departure_end === "string"
+    && typeof state.arrival_manual_enabled === "boolean"
+    && typeof state.departure_manual_enabled === "boolean";
+}
+function isStaffAttendanceQrCode(value: unknown): value is {
+  session_type: "school_arrival" | "school_departure";
+  token: string;
+  expires_at: string;
+} {
+  if (!value || typeof value !== "object") return false;
+  const code = value as Record<string, unknown>;
+  return (code.session_type === "school_arrival" || code.session_type === "school_departure")
+    && typeof code.token === "string"
+    && typeof code.expires_at === "string";
+}
 function getWhatsAppResult(value: unknown) {
   if (!value || typeof value !== "object") return null;
   const result = value as Record<string, unknown>;
@@ -154,6 +298,20 @@ function attendanceQrToken(value: string) {
 }
 function attendanceStudentQrToken(value: string) {
   return value.trim().replace(/^SMAN7SISWA\|/i, "");
+}
+function parsePersonalAbsenceQr(value: string) {
+  const parts = value.trim().split("|");
+  if (
+    parts.length !== 4
+    || parts[0].toUpperCase() !== "SMAN7ABSENSI"
+    || parts[1].toUpperCase() !== "ABSENSI"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parts[2])
+    || (parts[3] !== "izin" && parts[3] !== "sakit")
+  ) return null;
+  return { profileId: parts[2], status: parts[3] as "izin" | "sakit" };
+}
+function isPersonalAbsenceQr(value: string) {
+  return value.trim().toUpperCase().startsWith("SMAN7ABSENSI|ABSENSI|");
 }
 type AttendanceIdentity = {
   personType: PersonType;
@@ -179,6 +337,7 @@ type AttendanceExportRow = Pick<
 >;
 type AttendanceView = "personal" | "subjects" | "homeroom" | "monitor" | "admin";
 type AttendanceUserCategory = "guru" | "tendik" | "siswa";
+type AttendanceAdminCategory = AttendanceUserCategory | "all" | "settings";
 type MonthlyAttendanceReportRow = {
   attendance_date: string;
   person_identifier: string;
@@ -199,8 +358,46 @@ type EmployeeClassification = {
 };
 const attendancePageSize = 1000;
 const attendanceTimezone = "Asia/Makassar";
+const attendanceStaffRoles = [
+  "guru", "guru_bk", "tendik", "staff_tata_usaha", "tata_usaha",
+  "kepala_tata_usaha", "kepala_sekolah", "bendahara", "pustakawan",
+  "pengelola_inventaris",
+];
 const attendanceHistoryWindowMs = 6 * 24 * 60 * 60 * 1000;
 const studentQrPrefix = "SMAN7SISWA|";
+const requestAttendanceLocation = () => new Promise<{
+  location: AttendanceLocation | null;
+  message: string;
+}>((resolve) => {
+  if (!navigator.geolocation) {
+    resolve({ location: null, message: "Perangkat tidak menyediakan GPS. Aktifkan lokasi untuk menggunakan QR sekolah." });
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    ({ coords }) => resolve({
+      location: { latitude: coords.latitude, longitude: coords.longitude },
+      message: "",
+    }),
+    (error) => resolve({
+      location: null,
+      message: error.code === error.PERMISSION_DENIED
+        ? "Izin lokasi ditolak. Aktifkan lokasi dan izinkan akses lokasi di browser."
+        : "Lokasi tidak terdeteksi. Aktifkan GPS/perizinan lokasi lalu coba lagi.",
+    }),
+    { enableHighAccuracy: true, maximumAge: 15_000, timeout: 10_000 },
+  );
+});
+const isAttendanceWorkday = (serverNow: string) => {
+  const weekday = new Intl.DateTimeFormat("en-US", {
+    weekday: "short",
+    timeZone: attendanceTimezone,
+  }).format(new Date(serverNow));
+  return weekday !== "Sat" && weekday !== "Sun";
+};
+const formatWitaDate = (serverNow: string) => new Intl.DateTimeFormat("id-ID", {
+  dateStyle: "long",
+  timeZone: attendanceTimezone,
+}).format(new Date(serverNow));
 const defaultWeeklyReportTemplate = `<h1>REKAPITULASI KEHADIRAN MINGGUAN PESERTA DIDIK (ABSENSI DIGITAL)</h1>
 <p>Kelas: {{nama_kelas}}</p>
 <p>Guru Pengampu / Wali Kelas: {{wali_kelas}}</p>
@@ -219,6 +416,13 @@ const statuses: {value: AttendanceStatus; label: string}[] = [
   {value:"hadir",label:"Hadir"}, {value:"sakit",label:"Sakit"},
   {value:"izin",label:"Izin"}, {value:"terlambat",label:"Terlambat"},
   {value:"alpa",label:"Alpa"}
+];
+const attendanceWeekdays = [
+  { value: 1, label: "Senin" },
+  { value: 2, label: "Selasa" },
+  { value: 3, label: "Rabu" },
+  { value: 4, label: "Kamis" },
+  { value: 5, label: "Jumat" },
 ];
 const today = () => {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -262,6 +466,10 @@ const escapeAttendanceHtml = (value: string) => value
   .replaceAll(">", "&gt;")
   .replaceAll('"', "&quot;")
   .replaceAll("'", "&#39;");
+function attendanceLetterheadFontStyle(letterhead: SchoolLetterhead, key: LetterheadFontSizeKey) {
+  const fontSize = getSchoolLetterheadFontSizeStyle(letterhead, key);
+  return fontSize ? ` style="font-size:${fontSize};white-space:normal"` : "";
+}
 function sanitizeAttendanceTemplateHtml(value: string) {
   if (typeof DOMParser === "undefined") return escapeAttendanceHtml(value);
   const allowedTags = new Set([
@@ -398,6 +606,14 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   const [copiedQrToken, setCopiedQrToken] = useState("");
   const [adminArrivalQr, setAdminArrivalQr] = useState<AdminBroadcastQr | null>(null);
   const [adminDepartureQr, setAdminDepartureQr] = useState<AdminBroadcastQr | null>(null);
+  const [attendanceQrPreview, setAttendanceQrPreview] = useState<AttendanceQrPreview | null>(null);
+  const [qrConfirmation, setQrConfirmation] = useState<AttendanceQrConfirmation | null>(null);
+  const [staffAttendanceQrState, setStaffAttendanceQrState] = useState<StaffAttendanceQrState | null>(null);
+  const [staffAttendanceQrLoading, setStaffAttendanceQrLoading] = useState(false);
+  const [staffAttendanceQrError, setStaffAttendanceQrError] = useState("");
+  const [staffAttendanceQrModal, setStaffAttendanceQrModal] = useState<"school_arrival" | "school_departure" | null>(null);
+  const [staffLocationVerified, setStaffLocationVerified] = useState(false);
+  const [staffLocationMessage, setStaffLocationMessage] = useState("");
   const [arrivalQrDuration, setArrivalQrDuration] = useState(30);
   const [departureQrDuration, setDepartureQrDuration] = useState(30);
   const [arrivalQrLoading, setArrivalQrLoading] = useState(false);
@@ -413,6 +629,16 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [scheduleError, setScheduleError] = useState("");
   const [scheduleNotice, setScheduleNotice] = useState("");
+  const [teacherSchedules, setTeacherSchedules] = useState<AttendanceTeacherSchedule[]>([]);
+  const [attendanceTeachers, setAttendanceTeachers] = useState<AttendanceTeacher[]>([]);
+  const [teacherScheduleDraft, setTeacherScheduleDraft] = useState<AttendanceTeacherScheduleDraft>({
+    id: null,
+    teacher_id: "",
+    weekday: 1,
+    start_time: "08:00",
+    subject: "",
+  });
+  const [teacherScheduleSaving, setTeacherScheduleSaving] = useState(false);
   const [schoolClosures, setSchoolClosures] = useState<AttendanceSchoolClosure[]>([]);
   const [closureDate, setClosureDate] = useState("");
   const [closureDescription, setClosureDescription] = useState("");
@@ -420,6 +646,13 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   const [myStudentQrs, setMyStudentQrs] = useState<StudentAttendanceQr[]>([]);
   const [studentQrLoading, setStudentQrLoading] = useState(false);
   const [studentQrError, setStudentQrError] = useState("");
+  const [studentQrStatusMessage, setStudentQrStatusMessage] = useState("");
+  const [studentQrRefresh, setStudentQrRefresh] = useState(0);
+  const [studentLocationVerified, setStudentLocationVerified] = useState(false);
+  const [studentServerDate, setStudentServerDate] = useState("");
+  const [personalAttendanceStatus, setPersonalAttendanceStatus] = useState<"hadir" | "izin" | "sakit">("hadir");
+  const [personalAbsenceNote, setPersonalAbsenceNote] = useState("");
+  const [absenceQrReceipt, setAbsenceQrReceipt] = useState<AttendanceAbsenceQrReceipt | null>(null);
   const [clockNow, setClockNow] = useState(0);
   const [homeroomRows, setHomeroomRows] = useState<HomeroomWeeklyAttendanceRow[]>([]);
   const [homeroomClassLink, setHomeroomClassLink] = useState<{
@@ -435,11 +668,16 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   const [weeklyTemplateSaving, setWeeklyTemplateSaving] = useState(false);
   const [weeklyTemplateError, setWeeklyTemplateError] = useState("");
   const [weeklyTemplateNotice, setWeeklyTemplateNotice] = useState("");
+  useAutoDismissMessage(message, setMessage);
+  useAutoDismissMessage(arrivalQrNotice, setArrivalQrNotice);
+  useAutoDismissMessage(departureQrNotice, setDepartureQrNotice);
+  useAutoDismissMessage(scheduleNotice, setScheduleNotice);
+  useAutoDismissMessage(weeklyTemplateNotice, setWeeklyTemplateNotice);
   const weeklyTemplateInputRef = useRef<HTMLInputElement>(null);
   const [attendanceView, setAttendanceView] = useState<AttendanceView>(() =>
     ["super_admin", "operator"].includes(currentUser?.role ?? userRole) ? "admin" : "personal",
   );
-  const [adminCategory, setAdminCategory] = useState<"all" | AttendanceUserCategory>("all");
+  const [adminCategory, setAdminCategory] = useState<AttendanceAdminCategory>("settings");
   const [adminTeacherFilter, setAdminTeacherFilter] = useState<"all" | "guru" | "guru_bk">("all");
   const [employeeClassifications, setEmployeeClassifications] = useState<Map<string, EmployeeClassification>>(new Map());
   const [monthlyReportRows, setMonthlyReportRows] = useState<MonthlyAttendanceReportRow[]>([]);
@@ -470,9 +708,8 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   const homeroomClassError = homeroomClassLink.profileId === homeroomProfileId
     ? homeroomClassLink.error
     : "";
-  const isSelfService = [
-    "siswa", "guru", "guru_bk", "tendik", "staff_tata_usaha", "kepala_tata_usaha",
-  ].includes(role);
+  const isSelfService = role === "siswa" || attendanceStaffRoles.includes(role);
+  const isStaffQrUser = attendanceStaffRoles.includes(role);
   const isTeacher = role === "guru";
   const isHomeroomTeacher = role === "guru" && homeroomClassIds.length > 0;
   const canViewHomeroomWeekly = isHomeroomTeacher || role === "guru_bk";
@@ -839,10 +1076,10 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     setScheduleLoading(true);
     setScheduleError("");
     try {
-      const [settingsResult, closuresResult] = await Promise.all([
+      const [settingsResult, closuresResult, holidaysResult, teacherSchedulesResult, teachersResult] = await Promise.all([
         supabase
           .from("attendance_schedule_settings")
-          .select("automation_enabled,arrival_start_time,arrival_ontime_until,arrival_absent_at,arrival_qr_duration_minutes,departure_scan_from,departure_qr_duration_minutes,bk_alert_at")
+          .select("automation_enabled,arrival_start_time,arrival_ontime_until,arrival_absent_at,arrival_qr_duration_minutes,departure_scan_from,departure_qr_duration_minutes,bk_alert_at,staff_qr_mode,staff_arrival_qr_start,staff_arrival_qr_end,staff_departure_qr_start,staff_departure_qr_end,staff_arrival_qr_manual_enabled,staff_departure_qr_manual_enabled,teacher_late_tolerance_minutes,teacher_absent_after")
           .eq("id", 1)
           .maybeSingle(),
         supabase
@@ -850,9 +1087,26 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
           .select("school_date,description")
           .order("school_date", { ascending: true })
           .limit(100),
+        supabase
+          .from("school_holidays")
+          .select("holiday_date,title")
+          .eq("is_non_kbm", true)
+          .order("holiday_date", { ascending: true }),
+        supabase
+          .from("attendance_teacher_work_schedules")
+          .select("id,teacher_id,weekday,start_time,subject")
+          .order("weekday")
+          .order("start_time"),
+        supabase
+          .from("teachers")
+          .select("id,nip,full_name,staff_category,primary_role")
+          .order("full_name"),
       ]);
       if (settingsResult.error) throw settingsResult.error;
       if (closuresResult.error) throw closuresResult.error;
+      if (holidaysResult.error) throw holidaysResult.error;
+      if (teacherSchedulesResult.error) throw teacherSchedulesResult.error;
+      if (teachersResult.error) throw teachersResult.error;
       if (!settingsResult.data) {
         throw new Error("Pengaturan jadwal belum tersedia. Jalankan migrasi attendance_schedule_and_bk_alerts.sql.");
       }
@@ -867,8 +1121,41 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         departure_scan_from: timeValue(settingsResult.data.departure_scan_from),
         departure_qr_duration_minutes: Number(settingsResult.data.departure_qr_duration_minutes),
         bk_alert_at: timeValue(settingsResult.data.bk_alert_at),
+        staff_qr_mode: settingsResult.data.staff_qr_mode,
+        staff_arrival_qr_start: timeValue(settingsResult.data.staff_arrival_qr_start),
+        staff_arrival_qr_end: timeValue(settingsResult.data.staff_arrival_qr_end),
+        staff_departure_qr_start: timeValue(settingsResult.data.staff_departure_qr_start),
+        staff_departure_qr_end: timeValue(settingsResult.data.staff_departure_qr_end),
+        staff_arrival_qr_manual_enabled: Boolean(settingsResult.data.staff_arrival_qr_manual_enabled),
+        staff_departure_qr_manual_enabled: Boolean(settingsResult.data.staff_departure_qr_manual_enabled),
+        teacher_late_tolerance_minutes: Number(settingsResult.data.teacher_late_tolerance_minutes),
+        teacher_absent_after: timeValue(settingsResult.data.teacher_absent_after),
       });
-      setSchoolClosures((closuresResult.data ?? []) as AttendanceSchoolClosure[]);
+      setTeacherSchedules((teacherSchedulesResult.data ?? []).map((schedule) => ({
+        ...schedule,
+        start_time: timeValue(schedule.start_time),
+      })));
+      setAttendanceTeachers((teachersResult.data ?? [])
+        .filter((teacher) => teacher.staff_category === "Guru" && teacher.primary_role !== "Guru BK")
+        .map(({ id, nip, full_name }) => ({ id, nip, full_name })));
+      const closuresByDate = new Map<string, AttendanceSchoolClosure>();
+      for (const closure of closuresResult.data ?? []) {
+        closuresByDate.set(closure.school_date, {
+          school_date: closure.school_date,
+          description: closure.description,
+        });
+      }
+      for (const holiday of holidaysResult.data ?? []) {
+        const existing = closuresByDate.get(holiday.holiday_date);
+        closuresByDate.set(holiday.holiday_date, {
+          school_date: holiday.holiday_date,
+          description: [existing?.description, holiday.title].filter(Boolean).join(" · "),
+          syncedFromDataInduk: true,
+        });
+      }
+      setSchoolClosures([...closuresByDate.values()].sort((a, b) =>
+        a.school_date.localeCompare(b.school_date),
+      ));
     } catch (loadError) {
       setScheduleError(`Pengaturan jadwal gagal dimuat: ${errorMessage(loadError)}`);
     } finally {
@@ -876,10 +1163,122 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     }
   }, []);
 
+  const loadStaffAttendanceQrState = useCallback(async () => {
+    if (!canManageAttendance && !isStaffQrUser) return;
+    setStaffAttendanceQrLoading(true);
+    setStaffAttendanceQrError("");
+    try {
+      const locationResult = isStaffQrUser
+        ? await requestAttendanceLocation()
+        : { location: null, message: "" };
+      const [stateResult, codesResult] = await Promise.all([
+        supabase.rpc("get_staff_attendance_qr_state_weekday"),
+        isStaffQrUser
+          ? supabase.rpc("get_my_staff_attendance_qr_status_with_location", {
+            p_latitude: locationResult.location?.latitude ?? null,
+            p_longitude: locationResult.location?.longitude ?? null,
+          })
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (stateResult.error) throw stateResult.error;
+      if (codesResult.error) throw codesResult.error;
+      const stateValue = Array.isArray(stateResult.data) ? stateResult.data[0] : stateResult.data;
+      if (!isStaffAttendanceQrState(stateValue)) {
+        throw new Error("Respons status QR Guru/Tendik tidak valid. Pastikan migrasi jadwal QR staf sudah diterapkan.");
+      }
+      let value = stateValue;
+      if (isStaffQrUser) {
+        const status = codesResult.data;
+        if (!status || typeof status !== "object") {
+          throw new Error("Respons kode QR Guru/Tendik tidak valid. Pastikan migrasi QR staf mandiri sudah diterapkan.");
+        }
+        const statusResult = status as Record<string, unknown>;
+        const codeRows = statusResult.qrs;
+        if (
+          !Array.isArray(codeRows)
+          || !codeRows.every(isStaffAttendanceQrCode)
+          || typeof statusResult.location_verified !== "boolean"
+          || typeof statusResult.message !== "string"
+          || typeof statusResult.server_now !== "string"
+        ) {
+          throw new Error("Respons status lokasi QR Guru/Tendik tidak valid. Pastikan migrasi geofence absensi terbaru sudah diterapkan.");
+        }
+        setStaffLocationVerified(statusResult.location_verified);
+        setStaffLocationMessage(
+          statusResult.location_verified
+            ? ""
+            : statusResult.status === "location_required" && locationResult.message
+              ? locationResult.message
+              : statusResult.message,
+        );
+        value = {
+          ...stateValue,
+          arrival_token: codeRows.find((code) => code.session_type === "school_arrival")?.token ?? null,
+          departure_token: codeRows.find((code) => code.session_type === "school_departure")?.token ?? null,
+        };
+      } else {
+        setStaffLocationVerified(true);
+        setStaffLocationMessage("");
+      }
+      const serverNow = Date.parse(value.server_now);
+      if (!Number.isFinite(serverNow)) throw new Error("Waktu server QR Guru/Tendik tidak valid.");
+      setServerClockOffsetMs(serverNow - Date.now());
+      setStaffAttendanceQrState(value);
+      setScheduleSettings((current) => ({
+        ...current,
+        staff_qr_mode: value.staff_qr_mode,
+        staff_arrival_qr_start: value.arrival_start.slice(0, 5),
+        staff_arrival_qr_end: value.arrival_end.slice(0, 5),
+        staff_departure_qr_start: value.departure_start.slice(0, 5),
+        staff_departure_qr_end: value.departure_end.slice(0, 5),
+        staff_arrival_qr_manual_enabled: value.arrival_manual_enabled,
+        staff_departure_qr_manual_enabled: value.departure_manual_enabled,
+      }));
+    } catch (loadError) {
+      setStaffAttendanceQrError(`Status QR Guru/Tendik gagal dimuat: ${errorMessage(loadError)}`);
+    } finally {
+      setStaffAttendanceQrLoading(false);
+    }
+  }, [canManageAttendance, isStaffQrUser]);
+
+  useEffect(() => {
+    if (!canManageAttendance && !isStaffQrUser) return;
+    const timer = window.setTimeout(() => { void loadStaffAttendanceQrState(); }, 0);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadStaffAttendanceQrState();
+    }, 30_000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+    };
+  }, [canManageAttendance, isStaffQrUser, loadStaffAttendanceQrState]);
+
+  useEffect(() => {
+    if (!attendanceQrPreview && !qrConfirmation && !staffAttendanceQrModal && !qrExpanded) return;
+
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAttendanceQrPreview(null);
+        setStaffAttendanceQrModal(null);
+        setQrExpanded(false);
+        if (!saving) setQrConfirmation(null);
+      }
+    };
+
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [attendanceQrPreview, qrConfirmation, qrExpanded, saving, staffAttendanceQrModal]);
+
   const loadAdminArrivalQr = useCallback(async () => {
     if (!canManageAttendance && role !== "siswa") return false;
     try {
-      const { data, error: resultError } = await supabase.rpc("get_active_attendance_arrival_broadcast");
+      const { location } = role === "siswa"
+        ? await requestAttendanceLocation()
+        : { location: null };
+      const { data, error: resultError } = await supabase.rpc("get_active_attendance_arrival_broadcast_with_location", {
+        p_latitude: location?.latitude ?? null,
+        p_longitude: location?.longitude ?? null,
+      });
       if (resultError) throw resultError;
       const value = Array.isArray(data) ? data[0] : data;
       if (!value || typeof value !== "object" || typeof value.server_now !== "string") {
@@ -915,7 +1314,13 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   const loadAdminDepartureQr = useCallback(async () => {
     if (!canManageAttendance && role !== "siswa") return false;
     try {
-      const { data, error: resultError } = await supabase.rpc("get_active_attendance_departure_broadcast");
+      const { location } = role === "siswa"
+        ? await requestAttendanceLocation()
+        : { location: null };
+      const { data, error: resultError } = await supabase.rpc("get_active_attendance_departure_broadcast_with_location", {
+        p_latitude: location?.latitude ?? null,
+        p_longitude: location?.longitude ?? null,
+      });
       if (resultError) throw resultError;
       const value = Array.isArray(data) ? data[0] : data;
       if (!value || typeof value !== "object" || typeof value.server_now !== "string") {
@@ -1065,6 +1470,13 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     }
   };
 
+  const showAttendanceQrPreview = (
+    title: string,
+    token: string,
+    value: string,
+    expires_at: string,
+  ) => setAttendanceQrPreview({ title, token, value, copyValue: value, expires_at });
+
   const copyText = async (
     value: string,
     copiedValue: string,
@@ -1089,6 +1501,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
       setQrError("");
       setArrivalQrError("");
       setDepartureQrError("");
+      setStaffAttendanceQrError("");
     } catch (copyError) {
       onError(`Kode QR tidak dapat disalin: ${errorMessage(copyError)}. Pilih kode dan salin secara manual.`);
     }
@@ -1107,18 +1520,41 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     const loadStudentQrs = async () => {
       setStudentQrLoading(true);
       setStudentQrError("");
+      setStudentQrStatusMessage("");
       try {
-        const { data, error: qrErrorResult } = await supabase.rpc("get_my_attendance_student_qrs");
+        const { location, message: locationMessage } = await requestAttendanceLocation();
+        const { data, error: qrErrorResult } = await supabase.rpc("get_my_attendance_student_qr_status_with_location", {
+          p_latitude: location?.latitude ?? null,
+          p_longitude: location?.longitude ?? null,
+        });
         if (qrErrorResult) throw qrErrorResult;
-        if (!Array.isArray(data) || !data.every(isStudentAttendanceQr)) {
+        if (!isStudentAttendanceQrStatus(data)) {
           throw new Error("Respons QR pribadi siswa tidak valid. Pastikan migrasi absensi terbaru sudah diterapkan.");
         }
+        const serverNow = Date.parse(data.server_now);
+        if (!Number.isFinite(serverNow)) {
+          throw new Error("Waktu server QR pribadi siswa tidak valid.");
+        }
         if (active) {
-          setMyStudentQrs(data.filter((qr) => Date.parse(qr.expires_at) > Date.now()));
+          setServerClockOffsetMs(serverNow - Date.now());
+          setStudentServerDate(data.server_now);
+          setStudentLocationVerified(data.location_verified);
+          const activeQrs = data.qrs.filter((qr) => Date.parse(qr.expires_at) > serverNow);
+          setMyStudentQrs(activeQrs);
+          setStudentQrStatusMessage(
+            data.status === "location_required" && locationMessage
+              ? locationMessage
+              : data.status === "active" && activeQrs.length === 0
+                ? "Status server menyatakan QR aktif, tetapi tidak mengirimkan QR yang masih berlaku. Muat ulang status atau hubungi administrator."
+                : data.message,
+          );
         }
       } catch (loadError) {
         if (active) {
           setMyStudentQrs([]);
+          setStudentLocationVerified(false);
+          setStudentServerDate("");
+          setStudentQrStatusMessage("");
           setStudentQrError(`QR sekolah gagal dimuat: ${errorMessage(loadError)}`);
         }
       } finally {
@@ -1134,7 +1570,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
       active = false;
       window.clearInterval(timer);
     };
-  }, [currentUser?.id, role]);
+  }, [currentUser?.id, role, studentQrRefresh]);
 
   useEffect(() => {
     const updateClock = () => {
@@ -1177,6 +1613,15 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [qrExpanded]);
+
+  useEffect(() => {
+    if (!staffAttendanceQrModal) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setStaffAttendanceQrModal(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [staffAttendanceQrModal]);
 
   useEffect(() => {
     if (!canViewHomeroomWeekly || !currentUser) return;
@@ -1354,6 +1799,35 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
       setScheduleError("Durasi QR harus berupa bilangan bulat antara 1 dan 480 menit.");
       return;
     }
+    if (
+      !Number.isInteger(scheduleSettings.teacher_late_tolerance_minutes)
+      || scheduleSettings.teacher_late_tolerance_minutes < 0
+      || scheduleSettings.teacher_late_tolerance_minutes > 180
+    ) {
+      setScheduleError("Toleransi keterlambatan guru harus berupa bilangan bulat antara 0 dan 180 menit.");
+      return;
+    }
+    if (
+      scheduleSettings.arrival_start_time >= scheduleSettings.arrival_ontime_until
+      || scheduleSettings.arrival_ontime_until >= scheduleSettings.arrival_absent_at
+    ) {
+      setScheduleError("Jadwal QR kedatangan harus berurutan: mulai, batas hadir, lalu batas Alpa.");
+      return;
+    }
+    if (
+      scheduleSettings.bk_alert_at < scheduleSettings.arrival_absent_at
+      || scheduleSettings.bk_alert_at < scheduleSettings.departure_scan_from
+    ) {
+      setScheduleError("Peringatan BK harus dijadwalkan setelah batas Alpa dan mulai scan kepulangan.");
+      return;
+    }
+    if (
+      scheduleSettings.staff_arrival_qr_start >= scheduleSettings.staff_arrival_qr_end
+      || scheduleSettings.staff_departure_qr_start >= scheduleSettings.staff_departure_qr_end
+    ) {
+      setScheduleError("Jam akhir QR Guru/Tendik harus lebih besar dari jam mulai.");
+      return;
+    }
     setScheduleSaving(true);
     setScheduleError("");
     setScheduleNotice("");
@@ -1368,15 +1842,81 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         });
       if (saveError) throw saveError;
       setScheduleNotice("Jadwal absensi otomatis berhasil disimpan.");
+      await loadStaffAttendanceQrState();
     } catch (saveError) {
       setScheduleError(`Pengaturan jadwal gagal disimpan: ${errorMessage(saveError)}`);
     } finally {
       setScheduleSaving(false);
     }
   };
+  const saveTeacherSchedule = async () => {
+    const subject = teacherScheduleDraft.subject.trim();
+    if (!teacherScheduleDraft.teacher_id || !subject) {
+      setScheduleError("Guru dan mata pelajaran wajib dipilih/diisi.");
+      return;
+    }
+    if (!attendanceWeekdays.some((day) => day.value === teacherScheduleDraft.weekday)) {
+      setScheduleError("Jadwal mengajar hanya dapat dibuat untuk hari Senin sampai Jumat.");
+      return;
+    }
+    setTeacherScheduleSaving(true);
+    setScheduleError("");
+    setScheduleNotice("");
+    try {
+      const scheduleData = {
+        teacher_id: teacherScheduleDraft.teacher_id,
+        weekday: teacherScheduleDraft.weekday,
+        start_time: teacherScheduleDraft.start_time,
+        subject,
+      };
+      const result = teacherScheduleDraft.id
+        ? await supabase
+          .from("attendance_teacher_work_schedules")
+          .update(scheduleData)
+          .eq("id", teacherScheduleDraft.id)
+        : await supabase
+          .from("attendance_teacher_work_schedules")
+          .insert(scheduleData);
+      if (result.error) throw result.error;
+      setTeacherScheduleDraft({
+        id: null,
+        teacher_id: "",
+        weekday: 1,
+        start_time: "08:00",
+        subject: "",
+      });
+      await loadAttendanceSchedule();
+      setScheduleNotice("Jadwal mengajar guru berhasil disimpan.");
+    } catch (saveError) {
+      setScheduleError(`Jadwal mengajar guru gagal disimpan: ${errorMessage(saveError)}`);
+    } finally {
+      setTeacherScheduleSaving(false);
+    }
+  };
+  const deleteTeacherSchedule = async (scheduleId: string) => {
+    setScheduleError("");
+    setScheduleNotice("");
+    try {
+      const { error: deleteError } = await supabase
+        .from("attendance_teacher_work_schedules")
+        .delete()
+        .eq("id", scheduleId);
+      if (deleteError) throw deleteError;
+      await loadAttendanceSchedule();
+      setScheduleNotice("Jadwal mengajar guru berhasil dihapus.");
+    } catch (deleteError) {
+      setScheduleError(`Jadwal mengajar guru gagal dihapus: ${errorMessage(deleteError)}`);
+    }
+  };
   const addSchoolClosure = async () => {
     if (!closureDate) {
       setScheduleError("Tanggal libur wajib dipilih.");
+      return;
+    }
+    if (schoolClosures.some(closure =>
+      closure.school_date === closureDate && closure.syncedFromDataInduk,
+    )) {
+      setScheduleError("Tanggal ini sudah tersinkron dari Kalender Data Induk. Ubah agenda melalui Data Induk.");
       return;
     }
     setClosureSaving(true);
@@ -1437,9 +1977,15 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
       if (!isAttendanceQrSession(data)) {
         throw new Error("Respons pembuatan QR tidak valid. Pastikan migrasi absensi QR sudah diterapkan.");
       }
+      const serverNow = Date.parse(data.server_now);
+      if (!Number.isFinite(serverNow)) {
+        throw new Error("Waktu server QR tidak valid.");
+      }
+      const serverTimeOffsetMs = serverNow - Date.now();
+      setServerClockOffsetMs(serverTimeOffsetMs);
       const expiresAt = Date.parse(data.expires_at ?? "");
       const tokenExpiresAt = Date.parse(data.token_expires_at);
-      const now = Date.now() + serverClockOffsetMs;
+      const now = Date.now() + serverTimeOffsetMs;
       if (
         data.attendance_date !== today()
         || !Number.isFinite(expiresAt)
@@ -1478,13 +2024,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
 
   const copyQrToken = async () => {
     if (!qrSession) return;
-    try {
-      await navigator.clipboard.writeText(qrSession.token);
-      setCopiedQrToken(qrSession.token);
-      setQrError("");
-    } catch {
-      setQrError("Kode QR tidak dapat disalin. Silakan pilih dan salin kode secara manual.");
-    }
+    await copyText(qrSession.token, qrSession.token, setQrError);
   };
 
   const notifyAttendanceQrSubmission = useCallback(async (
@@ -1533,12 +2073,68 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   }, []);
 
   const submitScannedAttendance = useCallback(async (rawValue: string) => {
+    if (isPersonalAbsenceQr(rawValue)) {
+      const absenceQr = parsePersonalAbsenceQr(rawValue);
+      if (!absenceQr) {
+        setError("QR Izin/Sakit tidak valid. Pilih kembali status untuk membuat QR baru.");
+        return;
+      }
+      if (!isSelfService) {
+        setError("QR Izin/Sakit hanya dapat dikonfirmasi dari akun yang mencatat statusnya.");
+        return;
+      }
+      setError("");
+      setMessage("");
+      setSaving(true);
+      try {
+        const { data, error: previewError } = await supabase.rpc("preview_my_attendance_absence", {
+          p_profile_id: absenceQr.profileId,
+          p_status: absenceQr.status,
+        }).maybeSingle();
+        if (previewError) throw previewError;
+        if (!data || typeof data !== "object") {
+          throw new Error("Respons pratinjau Izin/Sakit tidak valid.");
+        }
+        const preview = data as Record<string, unknown>;
+        if (preview.accepted !== true) {
+          setError(typeof preview.message === "string"
+            ? preview.message
+            : "Status Izin/Sakit tidak dapat dikonfirmasi saat ini.");
+          return;
+        }
+        if (
+          preview.status !== absenceQr.status
+          || typeof preview.attendance_date !== "string"
+          || typeof preview.server_now !== "string"
+        ) {
+          throw new Error("Data konfirmasi Izin/Sakit tidak lengkap.");
+        }
+        setQrConfirmation({
+          token: absenceQr.profileId,
+          source: "absence",
+          session_type: "school_arrival",
+          subject: null,
+          class_name: null,
+          teacher_name: null,
+          attendance_status: absenceQr.status,
+          attendance_date: preview.attendance_date,
+          server_now: preview.server_now,
+          absence_note: personalAbsenceNote.trim() || null,
+        });
+      } catch (previewError) {
+        setError(`QR Izin/Sakit gagal diperiksa: ${errorMessage(previewError)}`);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     const token = attendanceQrToken(rawValue);
     if (!token) {
       setError("Kode QR absensi kosong.");
       return;
     }
-    if (qrAttendanceStatus !== "hadir" && !qrAttendanceNote.trim()) {
+    if (!isStaffQrUser && qrAttendanceStatus !== "hadir" && !qrAttendanceNote.trim()) {
       setError("Keterangan wajib diisi jika memilih status Izin atau Sakit.");
       return;
     }
@@ -1547,36 +2143,160 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     setMessage("");
     setSaving(true);
     try {
-      const isAdminArrivalToken = role === "siswa" && adminArrivalQr?.token === token;
-      const isAdminDepartureToken = role === "siswa" && adminDepartureQr?.token === token;
-      const { data, error: submitError } = await supabase
-      .rpc(isAdminArrivalToken ? "submit_attendance_arrival_broadcast" : "submit_attendance_qr", {
-        p_token: token,
-        p_status: isAdminArrivalToken || isAdminDepartureToken ? "hadir" : qrAttendanceStatus,
-        p_note: isAdminArrivalToken || isAdminDepartureToken ? null : qrAttendanceNote.trim() || null,
-      })
-        .maybeSingle();
-      if (submitError) throw submitError;
+      const locationResult = await requestAttendanceLocation();
+      const { data, error: previewError } = isStaffQrUser
+        ? await supabase.rpc("preview_attendance_staff_qr_with_location", {
+          p_token: token,
+          p_latitude: locationResult.location?.latitude ?? null,
+          p_longitude: locationResult.location?.longitude ?? null,
+        })
+        : await supabase.rpc("preview_attendance_qr", {
+          p_token: token,
+          p_status: qrAttendanceStatus,
+          p_note: qrAttendanceNote.trim() || null,
+          p_latitude: locationResult.location?.latitude ?? null,
+          p_longitude: locationResult.location?.longitude ?? null,
+        });
+      if (previewError) throw previewError;
+      if (!data || typeof data !== "object") {
+        throw new Error("Respons pratinjau QR absensi tidak valid.");
+      }
+      const preview = data as Record<string, unknown>;
+      if (preview.accepted !== true) {
+        setError(typeof preview.message === "string"
+          ? preview.message
+          : "QR kehadiran tidak dapat digunakan saat ini.");
+        return;
+      }
+      if (
+        !(preview.session_type === "school_arrival"
+          || preview.session_type === "school_departure"
+          || preview.session_type === "subject")
+        || !isAttendanceQrStatus(preview.attendance_status)
+        || typeof preview.attendance_date !== "string"
+        || typeof preview.server_now !== "string"
+        || !(preview.subject === null || typeof preview.subject === "string")
+        || !(preview.class_name === null || typeof preview.class_name === "string")
+        || !(preview.teacher_name === null || typeof preview.teacher_name === "string")
+      ) {
+        throw new Error("Data konfirmasi QR absensi tidak lengkap.");
+      }
+      setQrConfirmation({
+        token,
+        source: isStaffQrUser ? "staff" : "student",
+        session_type: preview.session_type,
+        subject: preview.subject,
+        class_name: preview.class_name,
+        teacher_name: preview.teacher_name,
+        attendance_status: preview.attendance_status,
+        attendance_date: preview.attendance_date,
+        server_now: preview.server_now,
+      });
+    } catch (submitError) {
+      setError(`QR absensi gagal diperiksa: ${errorMessage(submitError)}`);
+    } finally {
+      setSaving(false);
+    }
+  }, [isSelfService, isStaffQrUser, personalAbsenceNote, qrAttendanceNote, qrAttendanceStatus]);
+
+  const confirmScannedAttendance = useCallback(async () => {
+    if (!qrConfirmation) return;
+    setError("");
+    setMessage("");
+    setSaving(true);
+    try {
+      let data: unknown;
+      if (qrConfirmation.source === "absence") {
+        const { data: receiptData, error: receiptError } = await supabase.rpc("record_my_attendance_absence", {
+          p_status: qrConfirmation.attendance_status,
+          p_note: qrConfirmation.absence_note ?? null,
+        }).maybeSingle();
+        if (receiptError) throw receiptError;
+        if (!receiptData || typeof receiptData !== "object") {
+          throw new Error("Respons penyimpanan Izin/Sakit tidak valid.");
+        }
+        const receipt = receiptData as Record<string, unknown>;
+        if (
+          typeof receipt.token !== "string"
+          || (receipt.status !== "izin" && receipt.status !== "sakit")
+          || receipt.status !== qrConfirmation.attendance_status
+          || typeof receipt.attendance_date !== "string"
+        ) {
+          throw new Error("Data bukti Izin/Sakit tidak lengkap.");
+        }
+        setAbsenceQrReceipt({
+          token: receipt.token,
+          status: receipt.status,
+          attendance_date: receipt.attendance_date,
+        });
+        setPersonalAttendanceStatus(receipt.status);
+        setMessage(`Status ${statusLabel(receipt.status)} tersimpan. QR dan kode bukti siap digunakan.`);
+        setQrConfirmation(null);
+        setManualQrValue("");
+        await loadRows();
+        return;
+      } else if (qrConfirmation.source === "staff") {
+        const locationResult = await requestAttendanceLocation();
+        const result = await supabase.rpc("submit_attendance_staff_qr_weekday_v2_with_location", {
+          p_token: qrConfirmation.token,
+          p_latitude: locationResult.location?.latitude ?? null,
+          p_longitude: locationResult.location?.longitude ?? null,
+        }).maybeSingle();
+        if (result.error) throw result.error;
+        data = result.data;
+      } else {
+        const locationResult: { location: AttendanceLocation | null; message: string } = qrConfirmation.session_type === "subject"
+          ? { location: null, message: "" }
+          : await requestAttendanceLocation();
+        if (qrConfirmation.session_type !== "subject" && !locationResult.location) {
+          throw new Error(locationResult.message || "Aktifkan lokasi untuk mencatat QR sekolah.");
+        }
+        const args = {
+          p_token: qrConfirmation.token,
+          p_latitude: locationResult.location?.latitude ?? null,
+          p_longitude: locationResult.location?.longitude ?? null,
+        };
+        const result =         await supabase.rpc("submit_attendance_qr_with_location", {
+          ...args,
+          p_status: qrConfirmation.session_type === "subject" ? qrAttendanceStatus : "hadir",
+          p_note: qrConfirmation.session_type === "subject" ? qrAttendanceNote.trim() || null : null,
+        }).maybeSingle();
+        if (result.error) throw result.error;
+        data = result.data;
+      }
       if (!isAttendanceQrSubmission(data)) {
-        throw new Error("Respons absensi QR tidak valid. Pastikan migrasi absensi QR sudah diterapkan.");
+        throw new Error("Respons absensi QR tidak valid. Pastikan migrasi absensi QR terbaru sudah diterapkan.");
+      }
+      if (qrConfirmation.source === "staff" && typeof data.accepted !== "boolean") {
+        throw new Error("Respons QR Guru/Tendik tidak valid. Pastikan migrasi QR terbaru sudah diterapkan.");
+      }
+      if (qrConfirmation.source === "staff" && !data.accepted) {
+        setError(data.message ?? "QR kehadiran Guru/Tendik tidak dapat digunakan saat ini.");
+        return;
+      }
+      if (!data.session_type) {
+        throw new Error("Respons absensi QR tidak menyertakan jenis sesi yang valid.");
       }
       const label = data.session_type === "subject"
-        ? `${statusLabel(data.attendance_status)} pada mata pelajaran ${typeof data.subject === "string" ? data.subject : ""}`
+        ? `${statusLabel(data.attendance_status)} pada mata pelajaran ${data.subject ?? ""}`
         : data.session_type === "school_departure"
           ? "kepulangan sekolah"
           : data.attendance_status === "terlambat"
             ? "terlambat di sekolah"
             : "kedatangan sekolah";
-      const notification = data.session_type !== "subject" && identity
+      const notification = qrConfirmation.source === "student"
+        && data.session_type !== "subject"
+        && identity
         ? await notifyAttendanceQrSubmission(data, identity.identifier)
         : { notice: "", problem: "" };
-      if (data.session_type !== "subject" && !identity) {
+      if (qrConfirmation.source === "student" && data.session_type !== "subject" && !identity) {
         notification.problem = "Identitas siswa belum tersedia untuk mengirim notifikasi WhatsApp.";
       }
       setMessage(data.already_recorded
         ? `Absensi ${label} pada sesi QR ini sudah pernah dicatat.${notification.notice}`
         : `Berhasil mencatat ${label}.${notification.notice}`);
       if (notification.problem) setError(notification.problem);
+      setQrConfirmation(null);
       setManualQrValue("");
       setQrAttendanceStatus("hadir");
       setQrAttendanceNote("");
@@ -1586,7 +2306,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     } finally {
       setSaving(false);
     }
-  }, [adminArrivalQr, adminDepartureQr, identity, loadRows, notifyAttendanceQrSubmission, qrAttendanceNote, qrAttendanceStatus, role]);
+  }, [identity, loadRows, notifyAttendanceQrSubmission, qrAttendanceNote, qrAttendanceStatus, qrConfirmation]);
 
   const stopCamera = useCallback(() => {
     if (scanTimer.current !== null) window.clearTimeout(scanTimer.current);
@@ -1639,9 +2359,15 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     setIdentityLookupMessage("");
     setStudentQrToken("");
     try {
+      const { location, message: locationMessage } = await requestAttendanceLocation();
+      if (!location) throw new Error(locationMessage || "Aktifkan lokasi untuk memindai QR sekolah.");
       const { data, error: resolveError } = await supabase.rpc(
-        "resolve_attendance_student_qr",
-        { p_token: token },
+        "resolve_attendance_student_qr_with_location",
+        {
+          p_token: token,
+          p_latitude: location.latitude,
+          p_longitude: location.longitude,
+        },
       ).maybeSingle();
       if (resolveError) throw resolveError;
       if (!data || typeof data !== "object") {
@@ -1773,9 +2499,15 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     setSaving(true);
     try {
       if (studentQrToken) {
+        const { location, message: locationMessage } = await requestAttendanceLocation();
+        if (!location) throw new Error(locationMessage || "Aktifkan lokasi untuk mencatat QR sekolah.");
         const { data, error: submitError } = await supabase.rpc(
-          "submit_attendance_student_qr",
-          { p_token: studentQrToken },
+          "submit_attendance_student_qr_with_location",
+          {
+            p_token: studentQrToken,
+            p_latitude: location.latitude,
+            p_longitude: location.longitude,
+          },
         ).maybeSingle();
         if (submitError) throw submitError;
         if (!isAttendanceQrSubmission(data)) {
@@ -1968,6 +2700,19 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
       && row.person_identifier === identity.identifier
     )),
   ), [identity, rows]);
+  const personalAttendanceDates = useMemo(() => [...new Set(
+    personalRows.map((row) => row.attendance_date),
+  )]
+    .sort((left, right) => right.localeCompare(left))
+    .map((attendanceDate) => new Intl.DateTimeFormat("id-ID", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(new Date(`${attendanceDate}T00:00:00Z`))), [personalRows]);
+  const personalAttendanceDateSummary = personalAttendanceDates.length
+    ? `Tanggal data: ${personalAttendanceDates.slice(0, 6).join(", ")}`
+    : "Belum ada data";
   const homeroomClassNames = useMemo(
     () => new Set(weeklyReportData.map((report) => report.className.trim().toLocaleLowerCase("id-ID"))),
     [weeklyReportData],
@@ -1999,6 +2744,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   ), [currentUser?.full_name, rows, subjectClassFilter, subjectFilter, teacherSubjectAssignments]);
   const adminRows = useMemo(() => rows.filter((row) => {
     if (adminCategory === "all") return true;
+    if (adminCategory === "settings") return false;
     const category = row.person_type === "siswa"
       ? "siswa"
       : employeeClassifications.get(row.person_identifier)?.category;
@@ -2116,7 +2862,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     const safeImage = (url: string) => /^(?:https?:\/\/|\/(?!\/))/i.test(url) ? escapeAttendanceHtml(url) : "";
     const kopSurat = `<div class="report-letterhead kop-${letterhead.layout}">
       <img class="province-logo" src="${safeImage(letterhead.province_logo_url)}" alt="">
-      <div class="letterhead-copy"><p>PEMERINTAH PROVINSI SULAWESI SELATAN</p><p>DINAS PENDIDIKAN</p><h2>${escapeAttendanceHtml(letterhead.school_name)}</h2><p>${escapeAttendanceHtml(letterhead.letterhead)}</p></div>
+      <div class="letterhead-copy"><p${attendanceLetterheadFontStyle(letterhead, "government")}>PEMERINTAH PROVINSI SULAWESI SELATAN</p><p${attendanceLetterheadFontStyle(letterhead, "department")}>DINAS PENDIDIKAN</p><h2${attendanceLetterheadFontStyle(letterhead, "schoolName")}>${escapeAttendanceHtml(letterhead.school_name)}</h2><p${attendanceLetterheadFontStyle(letterhead, "address")}>${escapeAttendanceHtml(letterhead.letterhead)}</p></div>
       ${letterhead.layout === "2" ? `<img class="school-logo" src="${safeImage(letterhead.school_logo_url)}" alt="">` : ""}
     </div><div class="letterhead-rule"></div>`;
     const teacherLabel = role === "guru_bk" ? "Guru BK" : "Wali Kelas / Guru Pengampu";
@@ -2164,7 +2910,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         .letterhead-rule{border-top:3px double #111;margin:4px 0 10px}
         h1{text-align:center!important;font-size:14px;margin:6px 0 10px}
         .metadata{display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:6px;margin:7px 0}
-        .weekly-attendance{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:7px}
+        .weekly-attendance{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:7px;overflow-wrap:anywhere}
         .weekly-attendance th,.weekly-attendance td{border:1px solid #111;padding:3px;text-align:center;vertical-align:middle;overflow-wrap:anywhere}
         .weekly-attendance th{background:#67d4f5;font-weight:700}
         .weekly-attendance th.day-heading,.weekly-attendance th.day-date-heading,.weekly-attendance th:nth-child(n+5):nth-child(-n+9){text-align:center!important;vertical-align:middle!important}
@@ -2523,12 +3269,15 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
       setMonthlyTemplateError(`Template gagal dibaca: ${errorMessage(templateError)}`);
     }
   };
-  const monthlyReportCategoryLabel = adminCategory === "all"
+  const monthlyReportCategoryLabel = adminCategory === "settings"
+    ? "Pengaturan"
+    : adminCategory === "all"
     ? "Semua"
     : adminCategory === "guru"
       ? adminTeacherFilter === "guru_bk" ? "Guru BK" : adminTeacherFilter === "guru" ? "Guru Mapel" : "Guru & Guru BK"
       : adminCategory === "tendik" ? "Tendik" : "Siswa";
   const monthlyFilteredRows = useMemo(() => monthlyReportRows.filter((row) => {
+    if (adminCategory === "settings") return false;
     if (adminCategory !== "all" && row.user_category !== adminCategory) return false;
     if (adminCategory === "guru" && row.user_category === "guru" && adminTeacherFilter !== "all") {
       return employeeClassifications.get(row.person_identifier)?.teacherRole === adminTeacherFilter;
@@ -2561,7 +3310,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     const safeImage = (url: string) => /^(?:https?:\/\/|\/(?!\/))/i.test(url) ? escapeAttendanceHtml(url) : "";
     const letterheadHtml = `<div class="report-letterhead kop-${letterhead.layout}">
       <img src="${safeImage(letterhead.province_logo_url)}" alt="">
-      <div><p>PEMERINTAH PROVINSI SULAWESI SELATAN</p><p>DINAS PENDIDIKAN</p><h2>${escapeAttendanceHtml(letterhead.school_name)}</h2><p>${escapeAttendanceHtml(letterhead.letterhead)}</p></div>
+      <div><p${attendanceLetterheadFontStyle(letterhead, "government")}>PEMERINTAH PROVINSI SULAWESI SELATAN</p><p${attendanceLetterheadFontStyle(letterhead, "department")}>DINAS PENDIDIKAN</p><h2${attendanceLetterheadFontStyle(letterhead, "schoolName")}>${escapeAttendanceHtml(letterhead.school_name)}</h2><p${attendanceLetterheadFontStyle(letterhead, "address")}>${escapeAttendanceHtml(letterhead.letterhead)}</p></div>
       ${letterhead.layout === "2" ? `<img src="${safeImage(letterhead.school_logo_url)}" alt="">` : ""}
     </div><div class="report-rule"></div>`;
     const summary = `<ul class="report-summary">${statusCounts}<li>Total catatan: <strong>${records.length}</strong></li></ul>`;
@@ -2597,7 +3346,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         h1{text-align:center;font-size:17px;margin:18px 0}.report-letterhead{display:grid;grid-template-columns:78px 1fr 78px;align-items:center;gap:12px;text-align:center}
         .report-letterhead.kop-1,.report-letterhead.kop-3{grid-template-columns:78px 1fr}.report-letterhead img{max-width:70px;max-height:70px;object-fit:contain}
         .report-letterhead p{margin:2px;font-size:10px}.report-letterhead h2{margin:3px;font-size:15px}.report-rule{border-top:3px double #111;margin:8px 0 16px}
-        .monthly-attendance{width:100%;border-collapse:collapse;font-size:10px}.monthly-attendance th,.monthly-attendance td{border:1px solid #333;padding:5px;text-align:left;vertical-align:top}
+        .monthly-attendance{width:100%;border-collapse:collapse;table-layout:fixed;font-size:10px}.monthly-attendance th,.monthly-attendance td{border:1px solid #333;padding:5px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
         .monthly-attendance th{background:#edf1f8}.monthly-attendance .report-identifier{width:110px;white-space:nowrap;word-break:keep-all}
         .report-summary{display:flex;flex-wrap:wrap;gap:16px;list-style:none;padding:0}.report-signature{margin:35px 5% 0 auto;width:230px;text-align:center}.report-date{text-align:right}
         @page{size:A4 landscape;margin:12mm}@media print{body{padding:0}}
@@ -2625,13 +3374,13 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  const attendanceTabs: Array<{ value: AttendanceView | "all" | AttendanceUserCategory; label: string }> =
+  const attendanceTabs: Array<{ value: AttendanceView | AttendanceAdminCategory; label: string }> =
     canManageAttendance
       ? [
         { value: "guru", label: "Rekap Guru" },
         { value: "tendik", label: "Rekap Tendik" },
         { value: "siswa", label: "Rekap Siswa" },
-        { value: "all", label: "Semua" },
+        { value: "settings", label: "Pengaturan" },
       ]
       : isTeacher
         ? [
@@ -2648,11 +3397,38 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
             ? [{ value: "personal", label: "Absensi & Rekap Kehadiran Saya" }]
             : [{ value: "admin", label: "Rekap Harian" }];
   const activeAttendanceTab = canManageAttendance ? adminCategory : attendanceView;
+  const currentStaffQrStatus = (sessionType: "school_arrival" | "school_departure") => {
+    if (!staffAttendanceQrState) return "Memuat status";
+    if (!isAttendanceWorkday(staffAttendanceQrState.server_now)) return "Tidak berlaku akhir pekan";
+    if (scheduleSettings.staff_qr_mode === "manual") {
+      const enabled = sessionType === "school_arrival"
+        ? scheduleSettings.staff_arrival_qr_manual_enabled
+        : scheduleSettings.staff_departure_qr_manual_enabled;
+      return enabled ? "Aktif Manual" : "Nonaktif Manual";
+    }
+    const currentTime = new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone: attendanceTimezone,
+    }).format(new Date(clockNow));
+    const startTime = sessionType === "school_arrival"
+      ? scheduleSettings.staff_arrival_qr_start
+      : scheduleSettings.staff_departure_qr_start;
+    const endTime = sessionType === "school_arrival"
+      ? scheduleSettings.staff_arrival_qr_end
+      : scheduleSettings.staff_departure_qr_end;
+    if (currentTime < startTime) return "Belum Dimulai";
+    if (currentTime >= endTime) return "Sudah Berakhir";
+    return "Aktif Otomatis";
+  };
   if (!isSelfService && !canViewAllAttendance) {
     return <div className="attendance-page">
       <div className="attendance-alert error">
         <ShieldCheck size={17}/> Akun ini tidak memiliki hak akses ke modul Absensi Digital.
       </div>
+      {staffAttendanceQrState && !isAttendanceWorkday(staffAttendanceQrState.server_now)
+        && <div className="attendance-alert error" role="alert">Absensi Guru &amp; Tendik hanya berlaku pada hari kerja Senin–Jumat.</div>}
     </div>;
   }
 
@@ -2679,7 +3455,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
                 onClick={() => {
                   setFilter("");
                   if (canManageAttendance) {
-                    const nextCategory = tab.value as "all" | AttendanceUserCategory;
+                    const nextCategory = tab.value as AttendanceAdminCategory;
                     setAdminCategory(nextCategory);
                     setAttendanceView("admin");
                   } else {
@@ -2697,13 +3473,13 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     {isTeacher && homeroomClassError && (
       <div className="attendance-alert error" role="alert"><XCircle size={17}/>{homeroomClassError}</div>
     )}
-    <div className="attendance-stats">
+    {!canManageAttendance && <div className="attendance-stats">
       {summary.map((s, index) => <div className={`attendance-stat stat-${s.value}`} style={{"--stat-delay": `${index * 70}ms`} as React.CSSProperties} key={s.value}>
         <div className="attendance-stat-icon">{s.value === "hadir" ? <UserCheck size={19}/> : s.value === "sakit" ? <Stethoscope size={19}/> : <CalendarDays size={19}/>}</div>
         <div><span>{s.label}</span><strong>{s.count}</strong></div>
       </div>)}
-    </div>
-    {(isTeacher || canManageAttendance) && <section className="attendance-qr-panel">
+    </div>}
+    {(isTeacher || (canManageAttendance && adminCategory === "settings")) && <section className="attendance-qr-panel">
       <div className="attendance-qr-heading">
         <div>        <span className="attendance-qr-eyebrow">ABSENSI TANPA KONTAK</span>
           <h2>{isTeacher ? "QR Kehadiran Mata Pelajaran" : "Pemindaian QR Pribadi Siswa"}</h2>
@@ -2829,7 +3605,20 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         {arrivalQrError && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{arrivalQrError}</div>}
         {arrivalQrNotice && <div className="attendance-alert success" role="status"><CheckCircle2 size={17}/>{arrivalQrNotice}</div>}
         {adminArrivalQr && Date.parse(adminArrivalQr.expires_at) > clockNow ? <div className="attendance-qr-active">
-          <div className="attendance-qr-code"><QRCodeSVG value={`SMAN7ABSENSI|${adminArrivalQr.token}`} size={200} level="M" includeMargin/></div>
+          <button
+            type="button"
+            className="attendance-qr-expand"
+            onClick={() => showAttendanceQrPreview(
+              "QR Kedatangan",
+              adminArrivalQr.token,
+              `SMAN7ABSENSI|${adminArrivalQr.token}`,
+              adminArrivalQr.expires_at,
+            )}
+            aria-label="Perbesar QR Kedatangan"
+          >
+            <QRCodeSVG value={`SMAN7ABSENSI|${adminArrivalQr.token}`} size={200} level="M" includeMargin/>
+            <span>Klik untuk perbesar</span>
+          </button>
           <div className="attendance-qr-session-info">
             <strong>QR Kedatangan aktif untuk seluruh siswa</strong>
             <span>Sisa waktu: {remainingTimeLabel(adminArrivalQr.expires_at, clockNow)}</span>
@@ -2862,7 +3651,20 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         {departureQrError && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{departureQrError}</div>}
         {departureQrNotice && <div className="attendance-alert success" role="status"><CheckCircle2 size={17}/>{departureQrNotice}</div>}
         {adminDepartureQr && Date.parse(adminDepartureQr.expires_at) > clockNow ? <div className="attendance-qr-active">
-          <div className="attendance-qr-code"><QRCodeSVG value={`SMAN7ABSENSI|${adminDepartureQr.token}`} size={200} level="M" includeMargin/></div>
+          <button
+            type="button"
+            className="attendance-qr-expand"
+            onClick={() => showAttendanceQrPreview(
+              "QR Kepulangan",
+              adminDepartureQr.token,
+              `SMAN7ABSENSI|${adminDepartureQr.token}`,
+              adminDepartureQr.expires_at,
+            )}
+            aria-label="Perbesar QR Kepulangan"
+          >
+            <QRCodeSVG value={`SMAN7ABSENSI|${adminDepartureQr.token}`} size={200} level="M" includeMargin/>
+            <span>Klik untuk perbesar</span>
+          </button>
           <div className="attendance-qr-session-info">
             <strong>QR Kepulangan aktif untuk seluruh siswa</strong>
             <span>Sisa waktu: {remainingTimeLabel(adminDepartureQr.expires_at, clockNow)}</span>
@@ -2910,11 +3712,61 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
           <label>Mulai scan kepulangan (WITA)<input type="time" value={scheduleSettings.departure_scan_from} onChange={event=>setScheduleSettings(current=>({...current,departure_scan_from:event.target.value}))}/></label>
           <label>Durasi QR kepulangan (menit)<input type="number" min={1} max={480} step={1} value={scheduleSettings.departure_qr_duration_minutes} onChange={event=>setScheduleSettings(current=>({...current,departure_qr_duration_minutes:Number(event.target.value)}))}/></label>
           <label>Kirim peringatan BK (WITA)<input type="time" value={scheduleSettings.bk_alert_at} onChange={event=>setScheduleSettings(current=>({...current,bk_alert_at:event.target.value}))}/></label>
+          <label>Toleransi keterlambatan guru (menit)<input type="number" min={0} max={180} step={1} value={scheduleSettings.teacher_late_tolerance_minutes} onChange={event=>setScheduleSettings(current=>({...current,teacher_late_tolerance_minutes:Number(event.target.value)}))}/></label>
+          <label>Batas Alpa guru (WITA)<input type="time" value={scheduleSettings.teacher_absent_after} onChange={event=>setScheduleSettings(current=>({...current,teacher_absent_after:event.target.value}))}/></label>
           <button type="button" className="attendance-primary" onClick={()=>void saveAttendanceSchedule()} disabled={scheduleSaving || scheduleLoading}>
             {scheduleSaving ? "Menyimpan..." : scheduleLoading ? "Memuat..." : "Simpan jadwal"}
           </button>
         </div>
         <p className="attendance-schedule-note">QR kedatangan dibatasi sampai durasi yang ditetapkan atau batas Alpa, mana yang lebih dulu. QR kepulangan berlaku selama durasi yang ditetapkan setelah jam mulai scan.</p>
+        <div className="attendance-teacher-schedule-manager">
+          <div>
+            <strong>Jadwal Mengajar Guru Mata Pelajaran</strong>
+            <small>Status datang Guru dihitung dari jam mulai mengajar paling awal pada hari tersebut.</small>
+          </div>
+          <div className="attendance-teacher-schedule-form">
+            <label>Guru
+              <select
+                value={teacherScheduleDraft.teacher_id}
+                onChange={event=>setTeacherScheduleDraft(current=>({...current,teacher_id:event.target.value}))}
+              >
+                <option value="">Pilih guru</option>
+                {attendanceTeachers.map(teacher=><option key={teacher.id} value={teacher.id}>{teacher.full_name} · {teacher.nip}</option>)}
+              </select>
+            </label>
+            <label>Hari
+              <select
+                value={teacherScheduleDraft.weekday}
+                onChange={event=>setTeacherScheduleDraft(current=>({...current,weekday:Number(event.target.value)}))}
+              >
+                {attendanceWeekdays.map(day=><option key={day.value} value={day.value}>{day.label}</option>)}
+              </select>
+            </label>
+            <label>Jam mulai mengajar
+              <input type="time" value={teacherScheduleDraft.start_time} onChange={event=>setTeacherScheduleDraft(current=>({...current,start_time:event.target.value}))}/>
+            </label>
+            <label>Mata pelajaran
+              <input value={teacherScheduleDraft.subject} maxLength={120} onChange={event=>setTeacherScheduleDraft(current=>({...current,subject:event.target.value}))} placeholder="Contoh: Matematika"/>
+            </label>
+            <button type="button" className="attendance-secondary" onClick={()=>void saveTeacherSchedule()} disabled={teacherScheduleSaving || scheduleLoading}>
+              {teacherScheduleSaving ? "Menyimpan..." : teacherScheduleDraft.id ? "Simpan perubahan" : "Tambah jadwal"}
+            </button>
+            {teacherScheduleDraft.id && <button type="button" className="attendance-secondary" onClick={()=>setTeacherScheduleDraft({id:null,teacher_id:"",weekday:1,start_time:"08:00",subject:""})}>Batal edit</button>}
+          </div>
+          {attendanceTeachers.length === 0 && <p className="attendance-schedule-note">Data guru mata pelajaran belum tersedia di Data Induk.</p>}
+          {teacherSchedules.length > 0
+            ? <ul className="attendance-teacher-schedule-list">{teacherSchedules.map(schedule=>{
+                const teacher = attendanceTeachers.find(item=>item.id===schedule.teacher_id);
+                return <li key={schedule.id}>
+                  <span><strong>{teacher?.full_name ?? "Guru tidak ditemukan"}</strong><small>{attendanceWeekdays.find(day=>day.value===schedule.weekday)?.label} · {schedule.start_time} · {schedule.subject}</small></span>
+                  <div>
+                    <button type="button" className="attendance-secondary" onClick={()=>setTeacherScheduleDraft({...schedule})}>Edit</button>
+                    <button type="button" className="attendance-secondary" onClick={()=>void deleteTeacherSchedule(schedule.id)}>Hapus</button>
+                  </div>
+                </li>;
+              })}</ul>
+            : <p className="attendance-schedule-note">Belum ada jadwal mengajar guru.</p>}
+        </div>
         <div className="attendance-closure-manager">
           <div><strong>Kalender libur sekolah</strong><small>Tambahkan tanggal libur agar sistem melewati otomasi absensi pada hari tersebut.</small></div>
           <div className="attendance-closure-form">
@@ -2926,16 +3778,132 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
           </div>
           {schoolClosures.length > 0
             ? <ul className="attendance-closure-list">{schoolClosures.map(closure=><li key={closure.school_date}>
-                <span><strong>{new Date(`${closure.school_date}T00:00:00`).toLocaleDateString("id-ID",{day:"2-digit",month:"long",year:"numeric"})}</strong>{closure.description && <small>{closure.description}</small>}</span>
-                <button type="button" className="attendance-closure-remove" onClick={()=>void removeSchoolClosure(closure.school_date)}>Hapus</button>
+                <span><strong>{new Date(`${closure.school_date}T00:00:00`).toLocaleDateString("id-ID",{day:"2-digit",month:"long",year:"numeric"})}</strong>{closure.description && <small>{closure.description}</small>}{closure.syncedFromDataInduk && <small>Tersinkron dari Data Induk</small>}</span>
+                {!closure.syncedFromDataInduk && <button type="button" className="attendance-closure-remove" onClick={()=>void removeSchoolClosure(closure.school_date)}>Hapus</button>}
               </li>)}</ul>
-            : <p className="attendance-schedule-note">Belum ada tanggal libur tambahan. Akhir pekan otomatis dianggap bukan hari sekolah.</p>}
+            : <p className="attendance-schedule-note">Belum ada libur atau agenda Non-KBM. Akhir pekan otomatis dianggap bukan hari sekolah.</p>}
         </div>
       </details>}
+      {canManageAttendance && <section className="attendance-staff-qr-settings">
+        <div className="attendance-staff-qr-heading">
+          <div>
+            <span className="attendance-qr-eyebrow">ABSENSI GURU & TENAGA KEPENDIDIKAN</span>
+            <h2>Pemindaian QR Kehadiran Guru dan Tenaga Kependidikan</h2>
+            <p>QR harian dengan validasi waktu server Asia/Makassar. Guru dan Tendik memindai atau memasukkan kodenya dari akun masing-masing.</p>
+          </div>
+          <span className="attendance-qr-badge">{scheduleSettings.staff_qr_mode === "automatic" ? "JADWAL OTOMATIS" : "KONTROL MANUAL"}</span>
+        </div>
+        {staffAttendanceQrError && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{staffAttendanceQrError}</div>}
+        {scheduleError && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{scheduleError}</div>}
+        {scheduleNotice && <div className="attendance-alert success" role="status"><CheckCircle2 size={17}/>{scheduleNotice}</div>}
+        <label className="attendance-staff-qr-mode">Mode QR Kehadiran
+          <select
+            value={scheduleSettings.staff_qr_mode}
+            onChange={event=>setScheduleSettings(current=>({
+              ...current,
+              staff_qr_mode: event.target.value as "automatic" | "manual",
+            }))}
+          >
+            <option value="automatic">Otomatis sesuai jadwal</option>
+            <option value="manual">Manual oleh Administrator</option>
+          </select>
+        </label>
+        <div className="attendance-staff-qr-grid">
+          {([
+            {
+              type: "school_arrival" as const,
+              title: "QR Kedatangan",
+              token: staffAttendanceQrState && isAttendanceWorkday(staffAttendanceQrState.server_now)
+                ? staffAttendanceQrState.arrival_token
+                : null,
+              start: scheduleSettings.staff_arrival_qr_start,
+              end: scheduleSettings.staff_arrival_qr_end,
+            },
+            {
+              type: "school_departure" as const,
+              title: "QR Kepulangan",
+              token: staffAttendanceQrState && isAttendanceWorkday(staffAttendanceQrState.server_now)
+                ? staffAttendanceQrState.departure_token
+                : null,
+              start: scheduleSettings.staff_departure_qr_start,
+              end: scheduleSettings.staff_departure_qr_end,
+            },
+          ]).map(qr => (
+            <article className="attendance-staff-qr-card" key={qr.type}>
+              <div className="attendance-staff-qr-card-heading">
+                <h3>{qr.title}</h3>
+                <span className={`attendance-staff-qr-status${currentStaffQrStatus(qr.type).startsWith("Aktif") ? " is-active" : ""}`} role="status">
+                  {currentStaffQrStatus(qr.type)}
+                </span>
+              </div>
+              {qr.token
+                ? <button
+                    type="button"
+                    className="attendance-staff-qr-image"
+                    onClick={()=>setStaffAttendanceQrModal(qr.type)}
+                    aria-label={`Perbesar ${qr.title}`}
+                    title="Klik untuk memperbesar"
+                  >
+                    <QRCodeSVG value={`SMAN7ABSENSI|${qr.token}`} size={180} level="M" includeMargin/>
+                    <span>Perbesar QR</span>
+                  </button>
+                : <div className="attendance-staff-qr-placeholder">
+                    {staffAttendanceQrLoading ? "Menyiapkan QR harian..." : "QR belum tersedia. Muat ulang status QR."}
+                  </div>}
+              <p>{scheduleSettings.staff_qr_mode === "automatic"
+                ? `Jadwal ${qr.start}–${qr.end} WITA`
+                : `Status manual administrator · ${qr.start}–${qr.end} WITA`}</p>
+              <div className="attendance-staff-qr-code">
+                <span>KODE QR</span>
+                <code>{qr.token ?? "Belum tersedia"}</code>
+                <button
+                  type="button"
+                  className="attendance-qr-copy"
+                  disabled={!qr.token}
+                  onClick={()=>qr.token && void copyText(qr.token, `staff-${qr.type}-${qr.token}`, setStaffAttendanceQrError)}
+                >
+                  <ClipboardCopy size={15}/>
+                  {qr.token && copiedQrToken === `staff-${qr.type}-${qr.token}` ? "Kode tersalin" : "Salin Kode"}
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+        <div className="attendance-staff-qr-controls">
+          <label>Mulai QR Kedatangan (WITA)
+            <input type="time" value={scheduleSettings.staff_arrival_qr_start} onChange={event=>setScheduleSettings(current=>({...current,staff_arrival_qr_start:event.target.value}))}/>
+          </label>
+          <label>Akhir QR Kedatangan (WITA)
+            <input type="time" value={scheduleSettings.staff_arrival_qr_end} onChange={event=>setScheduleSettings(current=>({...current,staff_arrival_qr_end:event.target.value}))}/>
+          </label>
+          <label>Mulai QR Kepulangan (WITA)
+            <input type="time" value={scheduleSettings.staff_departure_qr_start} onChange={event=>setScheduleSettings(current=>({...current,staff_departure_qr_start:event.target.value}))}/>
+          </label>
+          <label>Akhir QR Kepulangan (WITA)
+            <input type="time" value={scheduleSettings.staff_departure_qr_end} onChange={event=>setScheduleSettings(current=>({...current,staff_departure_qr_end:event.target.value}))}/>
+          </label>
+          {scheduleSettings.staff_qr_mode === "manual" && <>
+            <label className="attendance-staff-qr-manual-toggle">
+              <input type="checkbox" checked={scheduleSettings.staff_arrival_qr_manual_enabled} onChange={event=>setScheduleSettings(current=>({...current,staff_arrival_qr_manual_enabled:event.target.checked}))}/>
+              QR Kedatangan aktif manual
+            </label>
+            <label className="attendance-staff-qr-manual-toggle">
+              <input type="checkbox" checked={scheduleSettings.staff_departure_qr_manual_enabled} onChange={event=>setScheduleSettings(current=>({...current,staff_departure_qr_manual_enabled:event.target.checked}))}/>
+              QR Kepulangan aktif manual
+            </label>
+          </>}
+        </div>
+        <div className="attendance-staff-qr-save">
+          <small>Waktu aktif menggunakan zona Asia/Makassar (WITA). Perubahan jadwal dan status berlaku untuk scan baru setelah disimpan.</small>
+          <button type="button" className="attendance-primary" onClick={()=>void saveAttendanceSchedule()} disabled={scheduleSaving || scheduleLoading}>
+            {scheduleSaving ? "Menyimpan..." : "Simpan Jadwal QR Guru/Tendik"}
+          </button>
+        </div>
+      </section>}
     </section>}
-    <div className="attendance-columns">
+    {(!canManageAttendance || adminCategory !== "settings") && <div className="attendance-columns">
       {canRecordAttendance && attendanceView === "personal" && <form className="attendance-panel" onSubmit={event=>{
-        if (role === "siswa") event.preventDefault();
+      if (isSelfService) event.preventDefault();
         else void saveAttendance(event);
       }}>
         <div className="attendance-panel-title"><div><h2>{isSelfService ? "Absensi Saya" : "Catat Kehadiran"}</h2><p>{isSelfService ? "Identitas diambil dari akun dan Data Induk." : "Cari berdasarkan NISN/NIP; nama akan diisi dari Data Induk."}</p></div><UserCheck size={22}/></div>
@@ -2950,21 +3918,113 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
             {identity && <CheckCircle2 size={20} className="attendance-person-verified"/>}
           </div>
           {identityError && <div className="attendance-alert error"><XCircle size={17}/>{identityError}</div>}
-          <div className="attendance-self-date"><CalendarDays size={16}/><span>Tanggal absensi</span><strong>{role === "siswa" ? "6 hari terakhir" : date}</strong></div>
+          <div className="attendance-self-date"><CalendarDays size={16}/><span>Tanggal absensi</span><strong>{role === "siswa" ? studentServerDate ? formatWitaDate(studentServerDate) : "Menunggu waktu server WITA..." : date}</strong></div>
+          <section className="attendance-personal-status">
+            <label>Status kehadiran
+              <select
+                value={personalAttendanceStatus}
+                disabled={identityLoading || !identity}
+                onChange={event=>{
+                  const nextStatus = event.target.value as "hadir" | "izin" | "sakit";
+                  if (nextStatus === "hadir" && absenceQrReceipt) {
+                    setPersonalAttendanceStatus(absenceQrReceipt.status);
+                    setMessage("Status Izin/Sakit hari ini sudah tersimpan.");
+                    return;
+                  }
+                  setPersonalAttendanceStatus(nextStatus);
+                  setError("");
+                  setMessage("");
+                  if (nextStatus === "hadir") {
+                    setAbsenceQrReceipt(null);
+                  } else {
+                    if (absenceQrReceipt?.status !== nextStatus) setAbsenceQrReceipt(null);
+                  }
+                }}
+              >
+                <option value="hadir">Hadir</option>
+                <option value="izin">Izin</option>
+                <option value="sakit">Sakit</option>
+              </select>
+            </label>
+            {personalAttendanceStatus !== "hadir" && <label>Keterangan (opsional)
+              <textarea value={personalAbsenceNote} maxLength={240} rows={2} onChange={event=>setPersonalAbsenceNote(event.target.value)} placeholder="Tambahkan keterangan bila diperlukan"/>
+            </label>}
+            {personalAttendanceStatus !== "hadir" && <div className="attendance-absence-qr-card">
+              <strong>{absenceQrReceipt?.status === personalAttendanceStatus
+                ? `QR bukti ${statusLabel(absenceQrReceipt.status)} · ${formatWitaDate(`${absenceQrReceipt.attendance_date}T12:00:00+08:00`)}`
+                : `QR ${statusLabel(personalAttendanceStatus)} · belum dikirim`}</strong>
+              <QRCodeSVG
+                value={absenceQrReceipt?.status === personalAttendanceStatus
+                  ? `SMAN7ABSENSI|ABSENSI|${absenceQrReceipt.token}`
+                  : `SMAN7ABSENSI|ABSENSI|${currentUser?.id ?? ""}|${personalAttendanceStatus}`}
+                size={180}
+                level="M"
+                includeMargin
+              />
+              <code>{absenceQrReceipt?.status === personalAttendanceStatus
+                ? `SMAN7ABSENSI|ABSENSI|${absenceQrReceipt.token}`
+                : `SMAN7ABSENSI|ABSENSI|${currentUser?.id ?? ""}|${personalAttendanceStatus}`}</code>
+              <button
+                type="button"
+                className="attendance-qr-copy"
+                onClick={()=>void copyText(
+                  absenceQrReceipt?.status === personalAttendanceStatus
+                    ? `SMAN7ABSENSI|ABSENSI|${absenceQrReceipt.token}`
+                    : `SMAN7ABSENSI|ABSENSI|${currentUser?.id ?? ""}|${personalAttendanceStatus}`,
+                  `absence-${currentUser?.id ?? ""}-${personalAttendanceStatus}`,
+                  setError,
+                )}
+              >
+                <ClipboardCopy size={15}/>
+                {copiedQrToken === `absence-${currentUser?.id ?? ""}-${personalAttendanceStatus}` ? "Kode tersalin" : "Salin Kode"}
+              </button>
+              <p className="attendance-hint">
+                {absenceQrReceipt?.status === personalAttendanceStatus
+                  ? "Status tersimpan. QR ini merupakan kode bukti absensi."
+                  : "Status belum disimpan. Pindai atau masukkan kode QR pada pemindai absensi, lalu tekan Kirim Kehadiran setelah memeriksa konfirmasi."}
+              </p>
+            </div>}
+          </section>
           {role === "siswa" && <section className="attendance-student-qr-list">
             {arrivalQrError && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{arrivalQrError}</div>}
-            {adminArrivalQr && Date.parse(adminArrivalQr.expires_at) > clockNow && <div className="attendance-admin-arrival-card">
+            {studentLocationVerified && adminArrivalQr && Date.parse(adminArrivalQr.expires_at) > clockNow && <div className="attendance-admin-arrival-card">
               <strong>QR Kedatangan dari Administrator</strong>
-              <QRCodeSVG value={`SMAN7ABSENSI|${adminArrivalQr.token}`} size={180} level="M" includeMargin/>
+              <button
+                type="button"
+                className="attendance-qr-expand"
+                onClick={() => showAttendanceQrPreview(
+                  "QR Kedatangan",
+                  adminArrivalQr.token,
+                  `SMAN7ABSENSI|${adminArrivalQr.token}`,
+                  adminArrivalQr.expires_at,
+                )}
+                aria-label="Perbesar QR Kedatangan"
+              >
+                <QRCodeSVG value={`SMAN7ABSENSI|${adminArrivalQr.token}`} size={180} level="M" includeMargin/>
+                <span>Klik untuk perbesar</span>
+              </button>
               <code>{adminArrivalQr.token}</code>
               <span>Sisa waktu {remainingTimeLabel(adminArrivalQr.expires_at, clockNow)} · berakhir pukul {formatWitaTime(adminArrivalQr.expires_at)} WITA</span>
               <button type="button" className="attendance-qr-copy" onClick={()=>void copyText(adminArrivalQr.token, `arrival-${adminArrivalQr.token}`)}>
                 <ClipboardCopy size={15}/>{copiedQrToken === `arrival-${adminArrivalQr.token}` ? "Kode tersalin" : "Salin Kode QR"}
               </button>
             </div>}
-            {adminDepartureQr && Date.parse(adminDepartureQr.expires_at) > clockNow && <div className="attendance-admin-arrival-card">
+            {studentLocationVerified && adminDepartureQr && Date.parse(adminDepartureQr.expires_at) > clockNow && <div className="attendance-admin-arrival-card">
               <strong>QR Kepulangan dari Administrator</strong>
-              <QRCodeSVG value={`SMAN7ABSENSI|${adminDepartureQr.token}`} size={180} level="M" includeMargin/>
+              <button
+                type="button"
+                className="attendance-qr-expand"
+                onClick={() => showAttendanceQrPreview(
+                  "QR Kepulangan",
+                  adminDepartureQr.token,
+                  `SMAN7ABSENSI|${adminDepartureQr.token}`,
+                  adminDepartureQr.expires_at,
+                )}
+                aria-label="Perbesar QR Kepulangan"
+              >
+                <QRCodeSVG value={`SMAN7ABSENSI|${adminDepartureQr.token}`} size={180} level="M" includeMargin/>
+                <span>Klik untuk perbesar</span>
+              </button>
               <code>{adminDepartureQr.token}</code>
               <span>Sisa waktu {remainingTimeLabel(adminDepartureQr.expires_at, clockNow)} · berakhir pukul {formatWitaTime(adminDepartureQr.expires_at)} WITA</span>
               <button type="button" className="attendance-qr-copy" onClick={()=>void copyText(adminDepartureQr.token, `departure-${adminDepartureQr.token}`, setDepartureQrError)}>
@@ -2977,27 +4037,156 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
             </div>
             {studentQrError && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{studentQrError}</div>}
             {studentQrLoading && <p className="attendance-hint">Memeriksa jadwal QR sekolah...</p>}
-            {!studentQrLoading && myStudentQrs.length === 0 && !studentQrError
-              && <p className="attendance-student-qr-inactive">QR kedatangan atau kepulangan akan tampil otomatis selama jadwal aktif pada hari sekolah.</p>}
+            {!studentQrLoading && !studentLocationVerified && studentQrStatusMessage
+              && <p className="attendance-student-qr-inactive" role="alert">{studentQrStatusMessage}</p>}
+            {!studentQrLoading && studentLocationVerified && myStudentQrs.length === 0 && !studentQrError
+              && <p className="attendance-student-qr-inactive" role="status">
+                {studentQrStatusMessage || "QR sekolah belum tersedia saat ini. Periksa kembali jadwal atau hubungi administrator."}
+              </p>}
+            {myStudentQrs.length === 0 && <button
+              type="button"
+              className="attendance-secondary"
+              onClick={() => setStudentQrRefresh((refresh) => refresh + 1)}
+              disabled={studentQrLoading}
+            >
+              {studentQrLoading ? "Memeriksa jadwal..." : "Periksa ulang status QR"}
+            </button>}
             <div className="attendance-student-qr-grid">
-              {myStudentQrs.map((studentQr) => (
+              {studentLocationVerified && myStudentQrs.map((studentQr) => (
                 <div className="attendance-student-qr-card" key={studentQr.session_type}>
                   <strong>{studentQr.session_type === "school_arrival" ? "QR Kedatangan" : "QR Kepulangan"}</strong>
-                  <QRCodeSVG value={`${studentQrPrefix}${studentQr.token}`} size={180} level="M" includeMargin/>
+                  <button
+                    type="button"
+                    className="attendance-qr-expand"
+                    onClick={() => showAttendanceQrPreview(
+                      studentQr.session_type === "school_arrival" ? "QR Kedatangan Siswa" : "QR Kepulangan Siswa",
+                      studentQr.token,
+                      `${studentQrPrefix}${studentQr.token}`,
+                      studentQr.expires_at,
+                    )}
+                    aria-label={`Perbesar QR ${studentQr.session_type === "school_arrival" ? "Kedatangan" : "Kepulangan"} siswa`}
+                  >
+                    <QRCodeSVG value={`${studentQrPrefix}${studentQr.token}`} size={180} level="M" includeMargin/>
+                    <span>Klik untuk perbesar</span>
+                  </button>
+                  <code>{studentQr.token}</code>
                   <span>Sisa waktu {remainingTimeLabel(studentQr.expires_at, clockNow)}</span>
+                  <button
+                    type="button"
+                    className="attendance-qr-copy"
+                    onClick={() => void copyText(
+                      `${studentQrPrefix}${studentQr.token}`,
+                      `student-${studentQr.session_type}-${studentQr.token}`,
+                      setStudentQrError,
+                    )}
+                  >
+                    <ClipboardCopy size={15}/>
+                    {copiedQrToken === `student-${studentQr.session_type}-${studentQr.token}` ? "Kode tersalin" : "Salin Kode"}
+                  </button>
                 </div>
               ))}
             </div>
           </section>}
+          {isStaffQrUser && <section className="attendance-staff-qr-scan">
+            <div className="attendance-staff-qr-scan-heading">
+              <div>
+                <strong>Pemindaian QR Kehadiran Guru/Tendik</strong>
+                <small>Gunakan QR di layar monitor sekolah. Jadwal dan status diambil dari server Supabase (WITA).</small>
+              </div>
+              {staffAttendanceQrLoading && <span>Memeriksa status...</span>}
+            </div>
+            <div className="attendance-staff-qr-status-grid">
+              <div><strong>QR Kedatangan</strong><span>{currentStaffQrStatus("school_arrival")}</span><small>{scheduleSettings.staff_arrival_qr_start}–{scheduleSettings.staff_arrival_qr_end} WITA</small></div>
+              <div><strong>QR Kepulangan</strong><span>{currentStaffQrStatus("school_departure")}</span><small>{scheduleSettings.staff_departure_qr_start}–{scheduleSettings.staff_departure_qr_end} WITA</small></div>
+            </div>
+            {!staffLocationVerified && staffLocationMessage
+              && <div className="attendance-alert error" role="alert">{staffLocationMessage}</div>}
+            {staffAttendanceQrState && !isAttendanceWorkday(staffAttendanceQrState.server_now)
+              && <div className="attendance-alert error" role="alert">Absensi Guru &amp; Tendik hanya berlaku pada hari kerja Senin–Jumat.</div>}
+            <div className="attendance-staff-qr-grid">
+              {([
+                {
+                  type: "school_arrival" as const,
+                  title: "QR Kedatangan",
+                  token: staffLocationVerified && staffAttendanceQrState && isAttendanceWorkday(staffAttendanceQrState.server_now)
+                    ? staffAttendanceQrState.arrival_token
+                    : null,
+                },
+                {
+                  type: "school_departure" as const,
+                  title: "QR Kepulangan",
+                  token: staffLocationVerified && staffAttendanceQrState && isAttendanceWorkday(staffAttendanceQrState.server_now)
+                    ? staffAttendanceQrState.departure_token
+                    : null,
+                },
+              ]).map((qr) => (
+                <article className="attendance-staff-qr-card" key={qr.type}>
+                  <strong>{qr.title}</strong>
+                  {qr.token ? (
+                    <>
+                      <button
+                        type="button"
+                        className="attendance-staff-qr-image"
+                        onClick={() => setStaffAttendanceQrModal(qr.type)}
+                        aria-label={`Perbesar ${qr.title}`}
+                      >
+                        <QRCodeSVG value={`SMAN7ABSENSI|${qr.token}`} size={180} level="M" includeMargin/>
+                        <span>Perbesar QR</span>
+                      </button>
+                      <code>{qr.token}</code>
+                      <button
+                        type="button"
+                        className="attendance-qr-copy"
+                        onClick={() => qr.token && void copyText(
+                          qr.token,
+                          `staff-${qr.type}-${qr.token}`,
+                          setStaffAttendanceQrError,
+                        )}
+                      >
+                        <ClipboardCopy size={15}/>
+                        {copiedQrToken === `staff-${qr.type}-${qr.token}` ? "Kode tersalin" : "Salin Kode"}
+                      </button>
+                    </>
+                  ) : (
+                    <p className="attendance-staff-qr-placeholder">
+                      {staffAttendanceQrLoading
+                        ? "Menyiapkan QR harian..."
+                        : `${currentStaffQrStatus(qr.type)}. QR belum tersedia; periksa jadwal atau hubungi administrator.`}
+                    </p>
+                  )}
+                </article>
+              ))}
+            </div>
+            {staffAttendanceQrError && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{staffAttendanceQrError}</div>}
+            {error && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{error}</div>}
+            {message && <div className="attendance-alert success" role="status"><CheckCircle2 size={17}/>{message}</div>}
+            <button className="attendance-secondary" type="button" onClick={()=>cameraOn ? stopCamera() : void startCamera("attendance")}>
+              <Camera size={18}/>{cameraOn ? "Tutup Kamera" : "Pindai QR dengan Kamera"}
+            </button>
+            {cameraOn && <div className="attendance-camera"><video ref={videoRef} autoPlay muted playsInline/><button type="button" onClick={stopCamera} aria-label="Tutup kamera"><XCircle size={20}/></button></div>}
+            <label>Kode QR manual
+              <input
+                aria-label="Kode QR Kehadiran Guru/Tendik"
+                autoComplete="off"
+                spellCheck={false}
+                value={manualQrValue}
+                onChange={event=>setManualQrValue(event.target.value)}
+                placeholder="Pindai atau tempel kode QR"
+              />
+            </label>
+            <button type="button" className="attendance-primary" onClick={()=>void submitScannedAttendance(manualQrValue)} disabled={saving || !manualQrValue.trim()}>
+              {saving ? "Memeriksa..." : "Periksa QR"}
+            </button>
+          </section>}
           {role === "siswa" && <div className="attendance-self-qr">
-            <div><strong>Scan QR Mata Pelajaran</strong><small>Pindai kode QR dari guru saat pembelajaran berlangsung.</small></div>
+            <div><strong>Scan QR Absensi</strong><small>Pindai QR Kedatangan, Kepulangan, atau Mata Pelajaran yang masih aktif.</small></div>
             {qrError && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{qrError}</div>}
             <button className="attendance-secondary" type="button" onClick={()=>cameraOn ? stopCamera() : void startCamera("attendance")}>
               <Camera size={18}/>{cameraOn ? "Tutup Kamera" : "Buka Pemindai QR"}
             </button>
             {cameraOn && <div className="attendance-camera"><video ref={videoRef} autoPlay muted playsInline/><button type="button" onClick={stopCamera} aria-label="Tutup kamera"><XCircle size={20}/></button></div>}
             <label className="attendance-qr-student-status">
-              <span>Status untuk QR mata pelajaran</span>
+              <span>Status untuk QR Mata Pelajaran</span>
               <select value={qrAttendanceStatus} onChange={event=>setQrAttendanceStatus(event.target.value as "hadir" | "izin" | "sakit")}>
                 <option value="hadir">Hadir</option>
                 <option value="izin">Izin</option>
@@ -3008,7 +4197,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
               <span>Keterangan {qrAttendanceStatus === "izin" ? "izin" : "sakit"} (wajib)</span>
               <textarea value={qrAttendanceNote} onChange={event=>setQrAttendanceNote(event.target.value)} maxLength={240} rows={2} placeholder="Tuliskan keterangan singkat"/>
             </label>}
-            <p className="attendance-qr-manual-help">Pilih status sebelum memindai atau memasukkan kode. QR kedatangan/kepulangan pribadi ditampilkan di atas untuk dipindai petugas.</p>
+            <p className="attendance-qr-manual-help">Kode QR sesi dapat dipindai atau dimasukkan manual untuk Kedatangan, Kepulangan, dan Mata Pelajaran. QR pribadi siswa ditampilkan di atas untuk dipindai petugas.</p>
             <div className="attendance-qr-manual">
               <input
                 aria-label="Kode manual sesi QR"
@@ -3019,7 +4208,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
                 placeholder="Masukkan atau tempel kode QR"
               />
               <button type="button" className="attendance-secondary" onClick={()=>void submitScannedAttendance(manualQrValue)} disabled={saving || !manualQrValue.trim()}>
-                {saving ? "Memeriksa..." : "Kirim kode"}
+                {saving ? "Memeriksa..." : "Periksa QR"}
               </button>
             </div>
           </div>}
@@ -3034,7 +4223,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
           <label>Nama lengkap<input value={personName} readOnly required placeholder="Nama terisi otomatis dari Data Induk"/></label>
           {personType === "siswa" && <label>Kelas<input value={className} readOnly placeholder="Kelas dari Data Induk"/></label>}
         </>}
-        {role !== "siswa" && !studentQrToken && <div className="attendance-status-field">
+        {!isSelfService && !studentQrToken && <div className="attendance-status-field">
           <span>Status kehadiran</span>
           <div className="attendance-status-picker" role="group" aria-label="Status kehadiran">
             {statuses.map(option=><button type="button" key={option.value}
@@ -3042,10 +4231,10 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
               onClick={()=>setStatus(option.value)} aria-pressed={status === option.value}>{option.label}</button>)}
           </div>
         </div>}
-        {role !== "siswa" && !studentQrToken && <label>Keterangan (opsional)<textarea value={note} onChange={e=>setNote(e.target.value)} rows={2} placeholder="Keterangan sakit/izin atau catatan"/></label>}
+        {!isSelfService && !studentQrToken && <label>Keterangan (opsional)<textarea value={note} onChange={e=>setNote(e.target.value)} rows={2} placeholder="Keterangan sakit/izin atau catatan"/></label>}
         {error && <div className="attendance-alert error"><XCircle size={17}/>{error}</div>}
         {message && <div className="attendance-alert success"><CheckCircle2 size={17}/>{message}</div>}
-        {role !== "siswa" && <button className="attendance-primary" disabled={saving || identityLoading || (isSelfService && !identity) || (!isSelfService && (identityLookup !== "found" || verifiedIdentifier !== identifier.trim()))}>{saving ? "Menyimpan..." : "Simpan Absensi"}</button>}
+        {!isSelfService && <button className="attendance-primary" disabled={saving || identityLoading || identityLookup !== "found" || verifiedIdentifier !== identifier.trim()}>{saving ? "Menyimpan..." : "Simpan Absensi"}</button>}
       </form>}
       <section className={`attendance-panel attendance-records${attendanceView !== "personal" ? " attendance-records-wide" : ""}`}>
           <header className="attendance-print-header">
@@ -3053,7 +4242,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
             <h1>{attendanceView === "subjects" ? "Rekap Kehadiran Mapel Saya" : attendanceView === "monitor" || attendanceView === "homeroom" ? "Pantauan Kehadiran Siswa" : canManageAttendance ? "Rekap Kehadiran" : isSelfService ? "Riwayat Kehadiran Saya" : "Rekap Kehadiran"}</h1>
             <p>{date} · {visibleRows.length} catatan</p>
           </header>
-        <div className="attendance-panel-title"><div><h2>{attendanceView === "subjects" ? "Rekap Kehadiran Mapel Saya" : attendanceView === "monitor" ? "Pantauan Kehadiran & Mapel Siswa" : attendanceView === "homeroom" ? "Pantauan Kehadiran Mapel di Kelas Perwalian" : canManageAttendance ? "Rekap Harian" : isSelfService ? "Riwayat Kehadiran Saya" : "Rekap Harian"}</h2><p>{attendanceView === "subjects" ? `${date} · ${filtered.length} catatan mapel` : attendanceView === "monitor" || attendanceView === "homeroom" ? `${date} · Hanya tampil, tidak dapat mengubah sesi guru lain` : role === "siswa" ? "6×24 jam terakhir" : `${date} · ${filtered.length} catatan`}</p></div><FileSpreadsheet size={22}/></div>
+        <div className="attendance-panel-title"><div><h2>{attendanceView === "subjects" ? "Rekap Kehadiran Mapel Saya" : attendanceView === "monitor" ? "Pantauan Kehadiran & Mapel Siswa" : attendanceView === "homeroom" ? "Pantauan Kehadiran Mapel di Kelas Perwalian" : canManageAttendance ? "Rekap Harian" : isSelfService ? "Riwayat Kehadiran Saya" : "Rekap Harian"}</h2><p>{attendanceView === "subjects" ? `${date} · ${filtered.length} catatan mapel` : attendanceView === "monitor" || attendanceView === "homeroom" ? `${date} · Hanya tampil, tidak dapat mengubah sesi guru lain` : role === "siswa" ? personalAttendanceDateSummary : `${date} · ${filtered.length} catatan`}</p></div><FileSpreadsheet size={22}/></div>
         {attendanceView === "subjects" && <div className="attendance-report-filters">
           <label>Tanggal<input type="date" value={date} onChange={event=>setDate(event.target.value)}/></label>
           <label>Mata pelajaran<select value={subjectFilter} onChange={event=>setSubjectFilter(event.target.value)}>
@@ -3104,8 +4293,8 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         {role !== "siswa" && attendanceView !== "monitor" && attendanceView !== "homeroom" && <div className="attendance-month-export"><label>{isSelfService ? "Riwayat bulanan" : "Rekap bulanan"}<input type="month" value={month} onChange={e=>setMonth(e.target.value)}/></label><button className="attendance-primary" disabled={exporting} onClick={()=>void exportRows(true)}><Download size={16}/>{exporting ? "Menyiapkan..." : isSelfService ? "Ekspor Riwayat Saya" : "Ekspor Excel Bulanan"}</button></div>}
         <p className="attendance-hint"><ShieldCheck size={14}/> {role === "siswa" ? "Riwayat kehadiran dapat dilihat di halaman ini dan tidak menyediakan fitur unduh." : "Data ditampilkan sesuai hak akses Supabase yang diberikan ke akun login."}</p>
       </section>
-    </div>
-    {canManageAttendance && <section className="attendance-panel attendance-monthly-report">
+    </div>}
+    {canManageAttendance && adminCategory !== "settings" && <section className="attendance-panel attendance-monthly-report">
       <div className="attendance-panel-title">
         <div><h2>Rekap Bulanan HTML</h2><p>Pratinjau cetak/PDF dan HTML untuk Guru, Guru BK, Tendik, dan Siswa.</p></div>
         <FileSpreadsheet size={22}/>
@@ -3161,7 +4350,7 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         sandbox="allow-same-origin"
       />
     </section>}
-    {canManageAttendance && <section className="attendance-panel attendance-weekly-template">
+    {canManageAttendance && adminCategory !== "settings" && <section className="attendance-panel attendance-weekly-template">
       <div className="attendance-panel-title">
         <div><h2>Format Rekap Mingguan</h2><p>Unggah .docx/.html atau edit HTML. Placeholder kop dan tabel siswa: {"{{kop_surat}}"} dan {"{{baris_siswa}}"}.</p></div>
         <FileSpreadsheet size={22}/>
@@ -3239,8 +4428,8 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
         </section>
       ))}
     </section>}
-    <div className="attendance-footnote"><Stethoscope size={16}/> Status Sakit dan Izin dapat dilengkapi keterangan. Notifikasi WhatsApp hanya aktif sesuai pengaturan administrator.</div>
-    {canManageWhatsapp && <section className="attendance-panel attendance-wa-settings">
+    {!canManageAttendance && <div className="attendance-footnote"><Stethoscope size={16}/> Status Sakit dan Izin dapat dilengkapi keterangan. Notifikasi WhatsApp hanya aktif sesuai pengaturan administrator.</div>}
+    {canManageWhatsapp && (!canManageAttendance || adminCategory === "settings") && <section className="attendance-panel attendance-wa-settings">
       <div className="attendance-panel-title">
         <div><h2>Pengaturan Notifikasi WhatsApp</h2><p>Kontrol otomatisasi pesan orang tua. Pesan dikirim melalui Supabase Edge Function.</p></div>
         <Settings2 size={22}/>
@@ -3254,6 +4443,71 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
       <p className="attendance-hint">Variabel: <code>{"{nama}"}</code>, <code>{"{status}"}</code>, <code>{"{tanggal}"}</code>, <code>{"{jam}"}</code>, <code>{"{kelas}"}</code>. Untuk QR: status otomatis menjadi “hadir di sekolah” atau “pulang dari sekolah”.</p>
       <button type="button" className="attendance-primary" disabled={waSaving} onClick={() => void saveWhatsappSettings()}>{waSaving ? "Menyimpan..." : "Simpan Pengaturan WhatsApp"}</button>
     </section>}
+    {qrConfirmation && <div
+      className="attendance-qr-modal-backdrop"
+      role="presentation"
+      onMouseDown={event => {
+        if (event.target === event.currentTarget && !saving) setQrConfirmation(null);
+      }}
+    >
+      <section
+        className="attendance-qr-modal attendance-qr-confirmation-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="attendance-confirmation-title"
+        aria-describedby="attendance-confirmation-summary"
+      >
+        <button
+          type="button"
+          className="attendance-qr-modal-close"
+          onClick={() => !saving && setQrConfirmation(null)}
+          aria-label="Batalkan konfirmasi absensi"
+          disabled={saving}
+        >
+          <X size={20}/>
+        </button>
+        <span className="attendance-qr-eyebrow">KONFIRMASI ABSENSI</span>
+        <h2 id="attendance-confirmation-title">
+          {qrConfirmation.source === "absence"
+            ? "Konfirmasi Izin/Sakit"
+            : qrConfirmation.session_type === "subject"
+            ? qrConfirmation.subject || "Mata pelajaran"
+            : qrConfirmation.session_type === "school_arrival" ? "QR Kedatangan" : "QR Kepulangan"}
+        </h2>
+        <p id="attendance-confirmation-summary">Periksa rincian berikut sebelum mengirim kehadiran.</p>
+        <dl className="attendance-qr-confirmation-details">
+          <div><dt>Jenis absensi</dt><dd>{qrConfirmation.source === "absence"
+            ? "Kehadiran pribadi"
+            : qrConfirmation.session_type === "subject"
+            ? "Mata Pelajaran"
+            : qrConfirmation.session_type === "school_arrival" ? "Kedatangan" : "Kepulangan"}</dd></div>
+          {qrConfirmation.source !== "absence" && qrConfirmation.session_type === "subject" && <>
+            <div><dt>Kelas</dt><dd>{qrConfirmation.class_name || "—"}</dd></div>
+            <div><dt>Guru pengampu</dt><dd>{qrConfirmation.teacher_name || "—"}</dd></div>
+          </>}
+          <div><dt>Tanggal</dt><dd>{formatWitaDate(`${qrConfirmation.attendance_date}T12:00:00+08:00`)}</dd></div>
+          <div><dt>Waktu server</dt><dd>{formatWitaTime(qrConfirmation.server_now)} WITA</dd></div>
+          <div>
+            <dt>Status kehadiran</dt>
+            <dd><span className={`attendance-status status-${qrConfirmation.attendance_status}`}>
+              {statusLabel(qrConfirmation.attendance_status)}
+            </span></dd>
+          </div>
+        </dl>
+        {error && <div className="attendance-alert error" role="alert"><XCircle size={17}/>{error}</div>}
+        <div className="attendance-qr-confirmation-actions">
+          <button type="button" className="attendance-secondary" onClick={() => {
+            if (saving) return;
+            setQrConfirmation(null);
+            setManualQrValue("");
+            setError("");
+          }} disabled={saving}>Batal</button>
+          <button type="button" className="attendance-primary" onClick={() => void confirmScannedAttendance()} disabled={saving}>
+            {saving ? "Mengirim..." : "Kirim Kehadiran"}
+          </button>
+        </div>
+      </section>
+    </div>}
     {qrExpanded && qrSession && <div
       className="attendance-qr-modal-backdrop"
       role="presentation"
@@ -3279,6 +4533,105 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
           <code>{qrSession.token}</code>
         </div>
         <button type="button" className="attendance-primary" onClick={() => setQrExpanded(false)}>Tutup</button>
+      </section>
+    </div>}
+    {staffAttendanceQrModal && staffAttendanceQrState && <div
+      className="attendance-qr-modal-backdrop"
+      role="presentation"
+      onMouseDown={event => {
+        if (event.target === event.currentTarget) setStaffAttendanceQrModal(null);
+      }}
+    >
+      <section className="attendance-qr-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-staff-qr-modal-title">
+        <button type="button" className="attendance-qr-modal-close" onClick={()=>setStaffAttendanceQrModal(null)} aria-label="Tutup QR Guru/Tendik">
+          <X size={20}/>
+        </button>
+        <span className="attendance-qr-eyebrow">ABSENSI GURU & TENAGA KEPENDIDIKAN</span>
+        <h2 id="attendance-staff-qr-modal-title">
+          {staffAttendanceQrModal === "school_arrival" ? "QR Kedatangan" : "QR Kepulangan"}
+        </h2>
+        <p>{currentStaffQrStatus(staffAttendanceQrModal)} · WITA (Asia/Makassar)</p>
+        <div className="attendance-qr-modal-code">
+          <QRCodeSVG
+            value={`SMAN7ABSENSI|${staffAttendanceQrModal === "school_arrival"
+              ? staffAttendanceQrState.arrival_token
+              : staffAttendanceQrState.departure_token}`}
+            size={400}
+            level="M"
+            includeMargin
+          />
+        </div>
+        <div className="attendance-qr-modal-token">
+          <span>KODE QR</span>
+          <code>{staffAttendanceQrModal === "school_arrival"
+            ? staffAttendanceQrState.arrival_token
+            : staffAttendanceQrState.departure_token}</code>
+        </div>
+        <button
+          type="button"
+          className="attendance-qr-copy"
+          onClick={() => {
+            const token = staffAttendanceQrModal === "school_arrival"
+              ? staffAttendanceQrState.arrival_token
+              : staffAttendanceQrState.departure_token;
+            if (token) {
+              void copyText(
+                token,
+                `staff-modal-${staffAttendanceQrModal}-${token}`,
+                setStaffAttendanceQrError,
+              );
+            }
+          }}
+        >
+          <ClipboardCopy size={15}/>
+          {copiedQrToken === `staff-modal-${staffAttendanceQrModal}-${staffAttendanceQrModal === "school_arrival" ? staffAttendanceQrState.arrival_token : staffAttendanceQrState.departure_token}`
+            ? "Kode tersalin"
+            : "Salin Kode"}
+        </button>
+        <button type="button" className="attendance-primary" onClick={()=>setStaffAttendanceQrModal(null)}>Tutup</button>
+      </section>
+    </div>}
+    {attendanceQrPreview && <div
+      className="attendance-qr-modal-backdrop"
+      role="presentation"
+      onMouseDown={event => {
+        if (event.target === event.currentTarget) setAttendanceQrPreview(null);
+      }}
+    >
+      <section className="attendance-qr-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-preview-qr-title">
+        <button
+          type="button"
+          className="attendance-qr-modal-close"
+          onClick={() => setAttendanceQrPreview(null)}
+          aria-label="Tutup QR besar"
+        >
+          <X size={20}/>
+        </button>
+        <span className="attendance-qr-eyebrow">ABSENSI DIGITAL</span>
+        <h2 id="attendance-preview-qr-title">{attendanceQrPreview.title}</h2>
+        <div className="attendance-qr-modal-code">
+          <QRCodeSVG value={attendanceQrPreview.value} size={420} level="M" includeMargin/>
+        </div>
+        <strong className="attendance-qr-modal-countdown">
+          Sisa waktu: {remainingTimeLabel(attendanceQrPreview.expires_at, clockNow)}
+        </strong>
+        <div className="attendance-qr-modal-token">
+          <span>KODE QR</span>
+          <code>{attendanceQrPreview.token}</code>
+        </div>
+        <button
+          type="button"
+          className="attendance-qr-copy"
+          onClick={() => void copyText(
+            attendanceQrPreview.copyValue,
+            `preview-${attendanceQrPreview.title}-${attendanceQrPreview.token}`,
+            setStudentQrError,
+          )}
+        >
+          <ClipboardCopy size={15}/>
+          {copiedQrToken === `preview-${attendanceQrPreview.title}-${attendanceQrPreview.token}` ? "Kode tersalin" : "Salin Kode"}
+        </button>
+        <button type="button" className="attendance-primary" onClick={() => setAttendanceQrPreview(null)}>Tutup</button>
       </section>
     </div>}
   </div>;

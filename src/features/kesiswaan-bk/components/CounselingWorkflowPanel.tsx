@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useAutoDismissMessage } from "../../../hooks/useAutoDismissMessage";
 import * as XLSX from "xlsx";
 import type { ReactNode } from "react";
 import { SchoolLetterheadPicker, SchoolLetterheadPreview } from "../../../components/shared/SchoolLetterheadPicker";
@@ -66,6 +67,7 @@ type Props = {
   classes: ClassOption[];
   academicYears: AcademicYearOption[];
   schoolHeader: SchoolHeader;
+  onPrint?: () => void;
   initialRplTopic?: string;
   consultationStudentId?: string | null;
   consultationPrefillTopic?: string;
@@ -212,7 +214,7 @@ function downloadExcel(filename: string, rows: Record<string, unknown>[]) {
   XLSX.writeFile(workbook, filename);
 }
 
-function PrintHeader({ header, title }: { header: SchoolHeader; title: string }) {
+function PrintHeader({ header, title }: { header: SchoolHeader & ReturnType<typeof getSchoolLetterhead>; title: string }) {
   return (
     <header className="kb-print-header">
       <SchoolLetterheadPreview letterhead={header} />
@@ -246,6 +248,7 @@ export default function CounselingWorkflowPanel({
   classes,
   academicYears,
   schoolHeader,
+  onPrint,
   initialRplTopic = "",
   consultationStudentId = null,
   consultationPrefillTopic = "",
@@ -289,6 +292,7 @@ export default function CounselingWorkflowPanel({
   const [serviceCounts, setServiceCounts] = useState<Map<string, number>>(new Map());
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useAutoDismissMessage(notice, setNotice);
   const [busy, setBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [consultForm, setConsultForm] = useState({
@@ -632,6 +636,10 @@ export default function CounselingWorkflowPanel({
   }
 
   function printReport() {
+    if (onPrint) {
+      onPrint();
+      return;
+    }
     window.print();
   }
 

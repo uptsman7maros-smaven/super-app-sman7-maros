@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent } from "react";
+import type { FormEvent } from "react";
+import { useAutoDismissMessage } from "./hooks/useAutoDismissMessage";
 import * as XLSX from "xlsx";
 import {
   AlertTriangle,
@@ -99,7 +100,8 @@ type DigitalBook = {
   title: string;
   author: string;
   description: string | null;
-  file_path: string;
+  file_path: string | null;
+  drive_url: string | null;
   active: boolean;
 };
 type DigitalAccess = {
@@ -162,6 +164,31 @@ function isDigitalAccessActive(access: DigitalAccess) {
     && new Date(access.expires_at).getTime() > Date.now();
 }
 
+function validateGoogleDriveUrl(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error("Masukkan tautan Google Drive yang valid.");
+  }
+  if (
+    url.protocol !== "https:"
+    || !["drive.google.com", "docs.google.com"].includes(url.hostname)
+    || url.username
+    || url.password
+  ) {
+    throw new Error("Tautan harus berasal dari Google Drive atau Google Docs melalui HTTPS.");
+  }
+
+  const fileId = url.pathname.match(/^\/(?:file|document|spreadsheets|presentation)\/d\/([^/]+)/)?.[1]
+    ?? url.searchParams.get("id")
+    ?? "";
+  if (!/^[A-Za-z0-9_-]{10,}$/.test(fileId)) {
+    throw new Error("Tautan harus mengarah ke file Google Drive atau Google Docs yang valid.");
+  }
+  return url.toString();
+}
+
 export default function Perpustakaan({
   userRole = "",
   userId = "",
@@ -171,11 +198,14 @@ export default function Perpustakaan({
   const { currentUser } = useSchoolContext();
   const isStudent = userRole === "siswa";
   const isSuperAdmin = userRole === "super_admin";
+  const isAdministrator = isSuperAdmin || userRole === "operator";
   const isHeadLibrarian = additionalRoles.includes("Kepala Perpustakaan")
-    || Boolean(currentUser?.additional_roles.includes("Kepala Perpustakaan"));
-  const [canManage, setCanManage] = useState(isSuperAdmin || isHeadLibrarian);
+    || additionalRoles.includes("Tenaga Perpustakaan")
+    || Boolean(currentUser?.additional_roles.includes("Kepala Perpustakaan"))
+    || Boolean(currentUser?.additional_roles.includes("Tenaga Perpustakaan"));
+  const [canManage, setCanManage] = useState(isAdministrator || isHeadLibrarian);
   const [tab, setTab] = useState(
-    isStudent || (!isSuperAdmin && !isHeadLibrarian) ? "katalog" : "ringkasan",
+    isStudent || (!isAdministrator && !isHeadLibrarian) ? "katalog" : "ringkasan",
   );
   const [books, setBooks] = useState<Book[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
@@ -193,12 +223,12 @@ export default function Perpustakaan({
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
+  useAutoDismissMessage(notice, setNotice);
   const [showBook, setShowBook] = useState(false);
   const [showMember, setShowMember] = useState(false);
   const [showLoan, setShowLoan] = useState(false);
   const [showVisit, setShowVisit] = useState(false);
   const [showDigitalBook, setShowDigitalBook] = useState(false);
-  const [bookFile, setBookFile] = useState<File | null>(null);
   const [bookForm, setBookForm] = useState({
     code: "",
     title: "",
@@ -237,8 +267,8 @@ export default function Perpustakaan({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      let manager = isSuperAdmin || isHeadLibrarian;
-      if (!isStudent && !isSuperAdmin && !isHeadLibrarian) {
+      let manager = isAdministrator || isHeadLibrarian;
+      if (!isStudent && !isAdministrator && !isHeadLibrarian) {
         const { data, error } = await supabase.rpc("library_can_manage");
         if (error) throw new Error(`Perbarui database Perpustakaan terlebih dahulu: ${error.message}`);
         manager = Boolean(data);
@@ -253,10 +283,7 @@ export default function Perpustakaan({
       setBooks(bookData ?? []);
 
       const { data: digitalBookData, error: digitalBookError } = await supabase
-        .from("library_digital_books")
-        .select("id,title,author,description,file_path,active")
-        .eq("active", true)
-        .order("title");
+        .rpc("library_list_digital_books");
       if (digitalBookError) throw digitalBookError;
       setDigitalBooks(digitalBookData ?? []);
 
@@ -335,7 +362,7 @@ export default function Perpustakaan({
     } finally {
       setLoading(false);
     }
-  }, [isHeadLibrarian, isStudent, isSuperAdmin, userId]);
+  }, [isAdministrator, isHeadLibrarian, isStudent, isSuperAdmin, userId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -607,37 +634,20 @@ export default function Perpustakaan({
     const title = String(formData.get("title") ?? "").trim();
     const author = String(formData.get("author") ?? "").trim();
     const description = String(formData.get("description") ?? "").trim();
-    if (!bookFile || bookFile.type !== "application/pdf" || !bookFile.name.toLowerCase().endsWith(".pdf")) {
-      setNotice("Pilih berkas PDF yang valid.");
-      return;
-    }
-    if (bookFile.size > 30 * 1024 * 1024) {
-      setNotice("Ukuran PDF maksimal 30 MB.");
-      return;
-    }
-    const path = `${crypto.randomUUID()}.pdf`;
     try {
-      const { error: uploadError } = await supabase.storage
-        .from("library-digital-books")
-        .upload(path, bookFile, { contentType: "application/pdf", upsert: false });
-      if (uploadError) throw uploadError;
+      const driveUrl = validateGoogleDriveUrl(String(formData.get("drive_url") ?? ""));
+
       const { error: recordError } = await supabase.from("library_digital_books").insert({
         title,
         author,
         description: description || null,
-        file_path: path,
+        file_path: null,
+        drive_url: driveUrl,
         created_by: userId,
       });
-      if (recordError) {
-        const { error: cleanupError } = await supabase.storage.from("library-digital-books").remove([path]);
-        if (cleanupError) {
-          throw new Error(`${recordError.message} Berkas PDF yatim juga gagal dibersihkan: ${cleanupError.message}`);
-        }
-        throw recordError;
-      }
+      if (recordError) throw recordError;
       setShowDigitalBook(false);
-      setBookFile(null);
-      setNotice("Buku digital berhasil ditambahkan ke penyimpanan privat.");
+      setNotice("Buku digital tersimpan. Tautan hanya tersedia di aplikasi setelah akses disetujui petugas.");
       await load();
     } catch (error) {
       setNotice(errText(error));
@@ -668,7 +678,7 @@ export default function Perpustakaan({
         ? await supabase.rpc("library_remove_head_librarian", { p_profile_id: profileId })
         : await supabase.rpc("library_assign_head_librarian", { p_profile_id: profileId });
       if (error) throw error;
-      setNotice(assigned ? "Penugasan Kepala Perpustakaan dicabut." : "Guru ditetapkan sebagai Kepala Perpustakaan.");
+      setNotice(assigned ? "Penugasan petugas perpustakaan dicabut." : "Akun ditetapkan sebagai petugas perpustakaan.");
       await load();
     } catch (error) {
       setNotice(errText(error));
@@ -688,6 +698,12 @@ export default function Perpustakaan({
     if (automatic && autoOpenedAccessIds.current.has(access.id)) return;
     if (automatic) autoOpenedAccessIds.current.add(access.id);
     try {
+      const book = digitalBooks.find((item) => item.id === access.digital_book_id);
+      if (!book) throw new Error("Buku digital tidak tersedia.");
+      if (book.drive_url || !book.file_path) return;
+
+      let url = "";
+      let expiresAt = "";
       const { data, error } = await supabase.functions.invoke("library-digital-book-url", {
         body: { access_id: access.id },
       });
@@ -698,10 +714,13 @@ export default function Perpustakaan({
       if (typeof data.expires_at !== "string") {
         throw new Error("Waktu kedaluwarsa tautan PDF tidak tersedia.");
       }
+      url = data.url;
+      expiresAt = data.expires_at;
+
       setDigitalReader({
-        title: digitalBooks.find((book) => book.id === access.digital_book_id)?.title ?? "Buku digital",
-        url: data.url,
-        expiresAt: data.expires_at,
+        title: book.title,
+        url,
+        expiresAt,
       });
       setReaderNow(Date.now());
     } catch (error) {
@@ -711,17 +730,21 @@ export default function Perpustakaan({
   }, [digitalBooks]);
 
   const refreshStudentDigitalAccess = useCallback(async (autoOpen = false) => {
-    const { data, error } = await supabase
-      .from("library_digital_access")
-      .select("*")
-      .eq("student_id", userId)
-      .order("requested_at", { ascending: false });
-    if (error) {
-      setNotice(errText(error));
+    const [accessResult, booksResult] = await Promise.all([
+      supabase
+        .from("library_digital_access")
+        .select("*")
+        .eq("student_id", userId)
+        .order("requested_at", { ascending: false }),
+      supabase.rpc("library_list_digital_books"),
+    ]);
+    if (accessResult.error || booksResult.error) {
+      setNotice(errText(accessResult.error ?? booksResult.error));
       return;
     }
-    const accesses = data ?? [];
+    const accesses = accessResult.data ?? [];
     setDigitalAccess(accesses);
+    setDigitalBooks(booksResult.data ?? []);
     if (autoOpen) {
       const activeAccess = accesses.find((access) =>
         isDigitalAccessActive(access) && !autoOpenedAccessIds.current.has(access.id),
@@ -742,6 +765,13 @@ export default function Perpustakaan({
     if (!digitalReader) return;
     const timer = window.setInterval(() => setReaderNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
+  }, [digitalReader]);
+
+  useEffect(() => {
+    const url = digitalReader?.url;
+    return () => {
+      if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+    };
   }, [digitalReader]);
 
   useEffect(() => {
@@ -828,7 +858,7 @@ export default function Perpustakaan({
       {isStudent && (
         <div className="lib-student-hint">
           <BookOpen size={17} />
-          <span>Peminjaman fisik menunggu pengesahan saat buku diserahkan. Akses PDF juga memerlukan persetujuan.</span>
+          <span>Peminjaman fisik menunggu pengesahan saat buku diserahkan. Buku digital memerlukan persetujuan petugas.</span>
         </div>
       )}
       {notice && (
@@ -872,7 +902,7 @@ export default function Perpustakaan({
         </div>
         <div className="lib-actions">
           {canManage && tab === "katalog" && <button className="lib-primary" onClick={() => setShowBook(true)}><Plus size={17} /> Tambah Buku</button>}
-          {canManage && tab === "digital" && <button className="lib-primary" onClick={() => setShowDigitalBook(true)}><Upload size={17} /> Unggah PDF</button>}
+          {canManage && tab === "digital" && <button className="lib-primary" onClick={() => setShowDigitalBook(true)}><Upload size={17} /> Tambah Buku Digital</button>}
           {canManage && tab === "anggota" && (
             <>
               <button className="lib-secondary" onClick={() => void syncMasterMembers()}><RefreshCw size={16} /> Sinkronkan Data Induk</button>
@@ -969,21 +999,40 @@ export default function Perpustakaan({
       ) : tab === "digital" ? (
         <div className="lib-book-grid">
           {digitalBooks.filter((book) => `${book.title} ${book.author}`.toLowerCase().includes(search.toLowerCase())).map((book) => {
-            const access = digitalAccess.find((item) => item.digital_book_id === book.id &&
-              (item.status === "pending" || (item.status === "active" && !!item.expires_at && item.expires_at > new Date().toISOString())));
+            const access = digitalAccess.find((item) => item.digital_book_id === book.id);
+            const accessIsActive = access ? isDigitalAccessActive(access) : false;
             return (
               <article className="lib-book-card" key={book.id}>
-                <div className="lib-book-cover"><BookMarked size={33} /><span>PDF privat · akses bertimer</span></div>
+                <div className="lib-book-cover"><BookMarked size={33} /><span>{book.file_path ? "PDF privat · akses bertimer" : "Google Drive · persetujuan petugas"}</span></div>
                 <div className="lib-book-info">
                   <h3>{book.title}</h3><p>{book.author}</p>
                   {book.description && <p>{book.description}</p>}
+                  {!isStudent && !canManage && <span className="lib-pill good">Tersedia</span>}
                   {isStudent && (
                     <div className="lib-card-actions">
-                      {access?.status === "pending"
-                        ? <span className="lib-pill warn">Menunggu persetujuan</span>
-                        : access?.status === "active"
-                          ? <button className="lib-primary" onClick={() => void openDigitalBook(access)}>Baca PDF · berakhir {displayDate(access.expires_at)}</button>
-                          : <button className="lib-primary" onClick={() => void requestDigitalAccess(book.id)}>Minta akses baca</button>}
+                      {access?.status === "pending" ? (
+                        <span className="lib-pill warn">Menunggu persetujuan petugas</span>
+                      ) : access?.status === "active" && book.drive_url ? (
+                        <a className="lib-primary" href={book.drive_url} target="_blank" rel="noopener noreferrer">
+                          Buka di Google Drive · berakhir {displayDate(access?.expires_at ?? null)}
+                        </a>
+                      ) : access && accessIsActive && book.file_path ? (
+                        <button className="lib-primary" onClick={() => void openDigitalBook(access)}>
+                          Baca PDF · berakhir {displayDate(access?.expires_at ?? null)}
+                        </button>
+                      ) : (
+                        <>
+                          {access?.status === "rejected" && <span className="lib-pill bad">Permohonan ditolak</span>}
+                          {access?.status === "active" && !accessIsActive && <span className="lib-pill warn">Akses berakhir</span>}
+                          <button className="lib-primary" onClick={() => void requestDigitalAccess(book.id)}>Minta akses baca</button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {canManage && (
+                    <div className="lib-card-actions">
+                      <span className="lib-pill good">Tersedia untuk permohonan</span>
+                      {book.drive_url && <a className="lib-secondary" href={book.drive_url} target="_blank" rel="noopener noreferrer">Buka tautan</a>}
                     </div>
                   )}
 
@@ -1131,13 +1180,13 @@ export default function Perpustakaan({
             <table className="lib-table"><thead><tr><th>Nama</th><th>Username</th><th>Role utama</th><th>Penugasan</th><th>Aksi</th></tr></thead>
               <tbody>{managedUsers.map((user) => {
                 const assigned = assignments.includes(user.id);
-                const eligible = user.role === "guru";
+                const eligible = user.role === "guru" || user.role === "tendik";
                 return (
                   <tr key={user.id}>
                     <td>{user.full_name}</td><td>{user.username}</td><td>{user.role}</td>
-                    <td><span className={`lib-pill ${assigned ? "good" : "warn"}`}>{assigned ? "Kepala Perpustakaan" : "Guru"}</span></td>
+                    <td><span className={`lib-pill ${assigned ? "good" : "warn"}`}>{assigned ? "Petugas Perpustakaan" : "Belum ditetapkan"}</span></td>
                     <td><button className={assigned ? "lib-secondary" : "lib-primary"} disabled={!assigned && !eligible} onClick={() => void assignLibrarian(user.id, assigned)}>
-                      {assigned ? "Cabut penugasan" : eligible ? "Tetapkan" : "Khusus guru"}
+                      {assigned ? "Cabut penugasan" : eligible ? "Tetapkan petugas" : "Khusus guru/tendik"}
                     </button></td>
                   </tr>
                 );
@@ -1173,12 +1222,13 @@ export default function Perpustakaan({
       {showDigitalBook && canManage && (
         <div className="lib-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowDigitalBook(false); }}>
           <form className="lib-modal" onSubmit={(event) => void saveDigitalBook(event)}>
-            <div className="lib-modal-head"><div><span>KOLEKSI DIGITAL PRIVAT</span><h2>Unggah buku PDF</h2></div><button type="button" onClick={() => setShowDigitalBook(false)}><X /></button></div>
+            <div className="lib-modal-head"><div><span>KOLEKSI DIGITAL PRIVAT</span><h2>Tambah buku digital</h2></div><button type="button" onClick={() => setShowDigitalBook(false)}><X /></button></div>
             <div className="lib-form-grid">
               <label>Judul buku *<input name="title" required maxLength={180} /></label>
               <label>Penulis *<input name="author" required maxLength={150} /></label>
               <label className="full-span">Deskripsi<input name="description" maxLength={500} /></label>
-              <label className="full-span">Berkas PDF (maks. 30 MB) *<input type="file" accept="application/pdf,.pdf" required onChange={(event: ChangeEvent<HTMLInputElement>) => setBookFile(event.target.files?.[0] ?? null)} /></label>
+              <label className="full-span">Tautan file Google Drive *<input name="drive_url" type="url" required maxLength={2048} placeholder="https://drive.google.com/file/d/…" /></label>
+              <p className="full-span lib-muted">Tautan hanya dikirim kepada akun siswa setelah petugas menyetujui permohonan akses.</p>
             </div>
             <button className="lib-primary lib-submit">Simpan buku digital</button>
           </form>

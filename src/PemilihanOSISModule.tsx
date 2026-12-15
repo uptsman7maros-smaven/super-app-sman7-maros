@@ -28,6 +28,13 @@ const eosisAdminRpcNames = new Set([
   "eosis_current_student",
   "get_candidates",
   "eosis_cast_vote",
+  "eosis_update_voter_v3",
+  "get_public_eosis_live_count",
+]);
+
+const eosisPublicRpcNames = new Set([
+  "get_public_settings",
+  "get_public_eosis_live_count",
 ]);
 
 type EosisAdminRpcRequest = {
@@ -144,7 +151,7 @@ export default function PemilihanOSISModule({
       }
 
       const request = event.data;
-      if (request.name !== "get_public_settings" && !hasAuthenticatedUser) {
+      if (!eosisPublicRpcNames.has(request.name) && !hasAuthenticatedUser) {
         frame.contentWindow?.postMessage({
           type: "eosis-admin-rpc-result",
           requestId: request.requestId,

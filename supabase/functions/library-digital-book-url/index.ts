@@ -60,18 +60,9 @@ Deno.serve(async (request) => {
       return jsonResponse({ error: "Akun tidak aktif." }, 403);
     }
 
-    const isSuperAdmin = profile.role === "super_admin";
-    let isLibrarian = isSuperAdmin;
-    if (!isLibrarian && profile.role === "guru") {
-      const { data: assignment, error: assignmentError } = await serviceClient
-        .from("library_librarian_assignments")
-        .select("profile_id")
-        .eq("profile_id", auth.user.id)
-        .eq("active", true)
-        .maybeSingle();
-      if (assignmentError) throw assignmentError;
-      isLibrarian = !!assignment;
-    }
+    const { data: canManage, error: canManageError } = await authClient.rpc("library_can_manage");
+    if (canManageError) throw canManageError;
+    const isLibrarian = canManage === true;
 
     const { data: access, error: accessError } = await serviceClient
       .from("library_digital_access")
@@ -108,6 +99,7 @@ Deno.serve(async (request) => {
       .maybeSingle();
     if (bookError) throw bookError;
     if (!book || !book.active) return jsonResponse({ error: "Buku digital tidak tersedia." }, 404);
+    if (!book.file_path) return jsonResponse({ error: "Lokasi berkas PDF tidak tersedia." }, 404);
 
     const { data: signedFile, error: signedFileError } = await serviceClient.storage
       .from("library-digital-books")

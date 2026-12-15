@@ -746,8 +746,42 @@
 
 .kb-document-output-options {
   display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: flex-end;
   margin: 0 0 16px;
+}
+
+.kb-print-orientation {
+  display: grid;
+  gap: 6px;
+  color: #626985;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.kb-print-orientation select {
+  min-height: 38px;
+  border: 1px solid #dfe3ef;
+  border-radius: 9px;
+  padding: 0 10px;
+  background: #fff;
+  color: #292b45;
+}
+
+.kb-custom-letterhead-slot {
+  display: grid;
+  gap: 3px;
+  padding: 8px 11px;
+  border: 1px dashed #b7bdd1;
+  border-radius: 9px;
+  color: #626985;
+  font-size: 11px;
+}
+
+.kb-custom-letterhead-slot strong {
+  color: #292b45;
 }
 
 @media print {
@@ -764,9 +798,9 @@
 
   .kb-data-panel,
   .kb-workflow-panel {
-    position: absolute;
-    inset: 0;
+    position: static !important;
     width: 100%;
+    overflow: visible !important;
     border: 0;
     box-shadow: none;
     color: #111;
@@ -864,6 +898,10 @@
   .kb-data-panel .kb-action-cell,
   .kb-data-panel .kb-pagination {
     display: none !important;
+  }
+
+  .kb-data-panel .kb-table-wrap {
+    overflow: visible !important;
   }
 }
 

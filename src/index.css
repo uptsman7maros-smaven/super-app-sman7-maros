@@ -35,10 +35,6 @@ a { color: inherit; text-decoration: none; }
 
 .app-shell { min-height: 100vh; }
 .login-portal-shell { min-height: 100vh; position: relative; }
-.login-portal-tabs { position: fixed; z-index: 20; top: 18px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px; padding: 5px; border-radius: 13px; background: #fff; box-shadow: 0 10px 35px #233e6920; }
-.login-portal-tabs button { border: 0; border-radius: 9px; padding: 8px 12px; background: transparent; color: #64748b; font-weight: 750; font-size: 12px; cursor: pointer; }
-.login-portal-tabs button.active { background: var(--login-button-dark, #087f66); color: #fff; }
-.login-portal-tabs button:hover:not(.active) { background: color-mix(in srgb, var(--login-button-dark, #087f66) 8%, white); color: var(--login-button-dark, #087f66); }
 .attendance-fullscreen { min-height: 100vh; padding: 28px clamp(16px,4vw,54px); background: radial-gradient(circle at 85% 0%,#dff8ef 0,transparent 280px),#f4f7fb; box-sizing: border-box; }
 .attendance-fullscreen-back { position: sticky; z-index: 10; top: 12px; display: inline-flex; align-items: center; gap: 7px; margin-bottom: 18px; border: 1px solid #dfe6ed; border-radius: 11px; padding: 10px 13px; background: #fff; color: #334155; font-weight: 750; box-shadow: 0 7px 24px #1f293708; cursor: pointer; }
 .module-fullscreen {
@@ -566,23 +562,6 @@ a { color: inherit; text-decoration: none; }
 }
 
 @media (max-width: 600px) {
-  .login-portal-tabs {
-    position: relative;
-    top: auto;
-    left: auto;
-    width: fit-content;
-    max-width: calc(100% - 24px);
-    flex-wrap: wrap;
-    justify-content: center;
-    margin: 10px auto;
-    transform: none;
-  }
-
-  .login-portal-tabs button {
-    padding: 8px 10px;
-    font-size: 11px;
-  }
-
   .login-portal-shell .maintenance-banner {
     position: relative;
   }

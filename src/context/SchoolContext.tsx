@@ -29,7 +29,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
     : "";
 
   const refreshSchoolContext = useCallback(async () => {
-    if (!account) {
+    if (!account || account.role === "tamu") {
       return;
     }
 
@@ -51,7 +51,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
   }, [account]);
 
   useEffect(() => {
-    if (!account) {
+    if (!account || account.role === "tamu") {
       return;
     }
 
@@ -78,7 +78,12 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
   }, [account]);
 
   const value = useMemo<SchoolContextValue>(() => {
-    const data = loadedContext?.key === accountKey ? loadedContext.data : null;
+    const isGuest = account?.role === "tamu";
+    const data = isGuest
+      ? null
+      : loadedContext?.key === accountKey
+        ? loadedContext.data
+        : null;
     return {
       currentUser: account
         ? { ...account, ...(data?.identity ?? EMPTY_IDENTITY) }
@@ -87,7 +92,7 @@ export function SchoolProvider({ children }: { children: ReactNode }) {
       schoolSettings: data?.schoolSettings ?? null,
       activeAcademicYear: data?.activeAcademicYear ?? null,
       moduleSettings: data?.moduleSettings ?? [],
-      contextLoading: (Boolean(account) && !data) || loadingRefresh,
+      contextLoading: (Boolean(account) && !isGuest && !data) || (!isGuest && loadingRefresh),
       contextError: loadError?.key === accountKey ? loadError.message : "",
       setCurrentUser: setAccount,
       refreshSchoolContext,

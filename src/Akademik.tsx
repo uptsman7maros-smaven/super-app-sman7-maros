@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAutoDismissMessage } from "./hooks/useAutoDismissMessage";
 import { supabase } from "./lib/supabase";
 import { BookOpen, CalendarDays, ClipboardCheck, FileText, BellRing, ExternalLink, Plus, Search, RefreshCw, Trash2, CheckCircle2, GraduationCap, Megaphone } from "lucide-react";
 import type { SchoolUser } from "./context/school-context";
 import { useSchoolContext } from "./context/useSchoolContext";
+import { subjectSuggestions, normalizeTeacherAssignmentSubject } from "./services/subjectCatalog";
 import "./Akademik.css";
 import "./AkademikPermissions.css";
 
@@ -13,6 +15,10 @@ type RecordRow = {
 };
 type ClassOption = { id:string; name:string; grade_level:number; academic_year_id?:string };
 type TeacherAssignment = { assignment_id:string; subject:string; class_id:string; class_name:string; grade_level:number };
+type AdminTeacher = { id:string; profile_id:string|null; full_name:string; nip:string|null };
+type AdminAssignment = { id:string; teacher_id:string; class_id:string; subject:string; subject_group:"Umum"|"Pilihan"|"Muatan Lokal" };
+type GraduationGradeRecord = { record_id:string; student_name:string; nisn:string; nis:string|null; class_name:string; grades_json:{subject:string;score:number|string|null;notes?:string}[] };
+type TeacherGradeContext = { assignments:TeacherAssignment[]; records:GraduationGradeRecord[] };
 const categories = ["Jadwal Mengajar","Pembagian Tugas","Perangkat Ajar","Administrasi Guru","Materi Kelas","Tugas Kelas","Pengumuman","Kehadiran Mengajar","Tautan E-learning"];
 const studentCategories = ["Jadwal Mengajar","Materi Kelas","Tugas Kelas","Pengumuman","Tautan E-learning"];
 const emptyForm = { category:"Jadwal Mengajar", title:"", detail:"", owner:"", due_date:"", status:"Belum selesai", link_url:"", class_id:"", subject:"" };
@@ -41,6 +47,7 @@ export default function Akademik({ userRole = "", currentUser = null }: { userRo
  const [loading,setLoading]=useState(true);
  const [error,setError]=useState("");
  const [notice,setNotice]=useState("");
+ useAutoDismissMessage(notice,setNotice);
  const [tab,setTab]=useState("Semua");
  const [search,setSearch]=useState("");
  const [showForm,setShowForm]=useState(false);
@@ -49,6 +56,16 @@ export default function Akademik({ userRole = "", currentUser = null }: { userRo
  const [filter,setFilter]=useState("Semua");
  const [classOptions,setClassOptions]=useState<ClassOption[]>([]);
  const [teacherAssignments,setTeacherAssignments]=useState<TeacherAssignment[]>([]);
+ const isAdmin=["super_admin","operator"].includes(userRole);
+ const [adminTeachers,setAdminTeachers]=useState<AdminTeacher[]>([]);
+ const [adminAssignments,setAdminAssignments]=useState<AdminAssignment[]>([]);
+ const [assignmentTeacherId,setAssignmentTeacherId]=useState("");
+ const [assignmentSubject,setAssignmentSubject]=useState("");
+ const [assignmentGroup,setAssignmentGroup]=useState<"Umum"|"Pilihan"|"Muatan Lokal">("Umum");
+ const [assignmentClassIds,setAssignmentClassIds]=useState<string[]>([]);
+ const [teacherGradeContext,setTeacherGradeContext]=useState<TeacherGradeContext|null>(null);
+ const [gradeDrafts,setGradeDrafts]=useState<Record<string,string>>({});
+ const [gradeSavingKey,setGradeSavingKey]=useState("");
  useEffect(()=>{
   let active=true;
   const loadClassOptions=async()=>{
@@ -76,6 +93,38 @@ export default function Akademik({ userRole = "", currentUser = null }: { userRo
   void loadClassOptions();
   return()=>{active=false};
  },[activeAcademicYearId,userRole]);
+ useEffect(()=>{
+  let active=true;
+  const loadAssignmentPanels=async()=>{
+   try{
+    if(isAdmin){
+     const {data,error}=await supabase.rpc("get_academic_teacher_assignment_admin");
+     if(error) throw error;
+     if(!data || typeof data!=="object") throw new Error("Data penugasan Akademik tidak valid.");
+     const payload=data as {teachers?:AdminTeacher[];classes?:ClassOption[];assignments?:AdminAssignment[]};
+     if(active){
+      setAdminTeachers(Array.isArray(payload.teachers)?payload.teachers:[]);
+      setClassOptions(Array.isArray(payload.classes)?payload.classes:[]);
+      setAdminAssignments(Array.isArray(payload.assignments)?payload.assignments:[]);
+     }
+    }
+    if(userRole==="guru"){
+     const {data,error}=await supabase.rpc("get_my_graduation_teacher_context");
+     if(error) throw error;
+     if(!data || typeof data!=="object") throw new Error("Data nilai guru tidak valid.");
+     const payload=data as Partial<TeacherGradeContext>;
+     if(active) setTeacherGradeContext({
+      assignments:Array.isArray(payload.assignments)?payload.assignments as TeacherAssignment[]:[],
+      records:Array.isArray(payload.records)?payload.records as GraduationGradeRecord[]:[],
+     });
+    }
+   }catch(loadError){
+    if(active) setError(loadError instanceof Error?loadError.message:"Data penugasan Akademik gagal dimuat.");
+   }
+  };
+  void loadAssignmentPanels();
+  return()=>{active=false};
+ },[isAdmin,userRole]);
  const load=useCallback(async()=>{
   setLoading(true);
   setError("");
@@ -163,10 +212,141 @@ export default function Akademik({ userRole = "", currentUser = null }: { userRo
    ||teacherAssignments.some(assignment=>assignment.class_id===record.class_id
     &&assignment.subject.toLocaleLowerCase()===String(record.subject??"").toLocaleLowerCase());
  };
+ const saveTeacherAssignment=async()=>{
+  if(!isAdmin || !assignmentTeacherId) return;
+  const subject=normalizeTeacherAssignmentSubject(assignmentSubject);
+  if(!subject || !assignmentClassIds.length){
+   setError("Guru, mata pelajaran, dan minimal satu kelas wajib dipilih.");
+   return;
+  }
+  setSaving(true);
+  setError("");
+  setNotice("");
+  try{
+   const selected=adminAssignments.filter(item=>item.teacher_id===assignmentTeacherId);
+   const current=selected.map(item=>({class_id:item.class_id,subject:item.subject,subject_group:item.subject_group}));
+   const merged=[...current];
+   assignmentClassIds.forEach(classId=>{
+    if(!merged.some(item=>item.class_id===classId && item.subject.toLocaleLowerCase("id-ID")===subject.toLocaleLowerCase("id-ID"))){
+     merged.push({class_id:classId,subject,subject_group:assignmentGroup});
+    }
+   });
+   const {error}=await supabase.rpc("replace_teacher_subject_assignments",{p_teacher_id:assignmentTeacherId,p_assignments:merged});
+   if(error) throw error;
+   setNotice(`Penugasan ${subject} berhasil disimpan.`);
+   setAssignmentSubject("");
+   setAssignmentClassIds([]);
+   const {data}=await supabase.rpc("get_academic_teacher_assignment_admin");
+   if(data && typeof data==="object"){
+    const payload=data as {assignments?:AdminAssignment[]};
+    setAdminAssignments(Array.isArray(payload.assignments)?payload.assignments:[]);
+   }
+  }catch(saveError){
+   setError(saveError instanceof Error?saveError.message:"Penugasan Guru-Mapel-Kelas gagal disimpan.");
+  }finally{
+   setSaving(false);
+  }
+ };
+ const removeTeacherAssignment=async(assignment:AdminAssignment)=>{
+  if(!isAdmin) return;
+  if(!window.confirm(`Hapus penugasan ${assignment.subject} untuk kelas terpilih?`)) return;
+  setSaving(true);
+  setError("");
+  try{
+   const remaining=adminAssignments
+    .filter(item=>item.teacher_id===assignment.teacher_id && item.id!==assignment.id)
+    .map(item=>({class_id:item.class_id,subject:item.subject,subject_group:item.subject_group}));
+   const {error}=await supabase.rpc("replace_teacher_subject_assignments",{p_teacher_id:assignment.teacher_id,p_assignments:remaining});
+   if(error) throw error;
+   setAdminAssignments(current=>current.filter(item=>item.id!==assignment.id));
+   setNotice("Penugasan guru berhasil dihapus.");
+  }catch(removeError){
+   setError(removeError instanceof Error?removeError.message:"Penugasan gagal dihapus.");
+  }finally{
+   setSaving(false);
+  }
+ };
+ const saveTeacherGrade=async(recordId:string,subject:string)=>{
+  const key=`${recordId}:${subject}`;
+  const raw=gradeDrafts[key]?.trim()??"";
+  const score=Number(raw.replace(",","."));
+  if(!raw || !Number.isFinite(score)||score<0||score>100){
+   setError("Nilai harus berupa angka dari 0 sampai 100.");
+   return;
+  }
+  setGradeSavingKey(key);
+  setError("");
+  try{
+   const {error}=await supabase.rpc("save_graduation_teacher_grade",{p_record_id:recordId,p_subject:subject,p_score:score,p_notes:""});
+   if(error) throw error;
+   setNotice(`Nilai ${subject} berhasil tersinkron ke SKL siswa.`);
+   setGradeDrafts(current=>({...current,[key]:""}));
+   const {data}=await supabase.rpc("get_my_graduation_teacher_context");
+   if(data && typeof data==="object"){
+    const payload=data as Partial<TeacherGradeContext>;
+    setTeacherGradeContext({
+     assignments:Array.isArray(payload.assignments)?payload.assignments as TeacherAssignment[]:[],
+     records:Array.isArray(payload.records)?payload.records as GraduationGradeRecord[]:[],
+    });
+   }
+  }catch(saveError){
+   setError(saveError instanceof Error?saveError.message:"Nilai siswa gagal disimpan.");
+  }finally{
+   setGradeSavingKey("");
+  }
+ };
  const stats=[{label:isStudent?"Agenda belajar":"Total agenda",value:visibleRows.length,icon:CalendarDays,color:"violet"},{label:"Perangkat & administrasi",value:visibleRows.filter(r=>["Perangkat Ajar","Administrasi Guru"].includes(r.category)).length,icon:FileText,color:"blue"},{label:"Tugas belum selesai",value:visibleRows.filter(r=>["Tugas Kelas","Administrasi Guru","Perangkat Ajar"].includes(r.category)&&r.status!=="Selesai").length,icon:ClipboardCheck,color:"orange"},{label:"Melewati tenggat",value:overdue,icon:BellRing,color:"pink"}];
  const availableCategories=isStudent?studentCategories:categories;
  return <div className={`akademik-page${canManage?"":" ak-read-only"}${canDelete?"":" ak-no-delete"}${isStudent?" ak-student":""}`}>
  <div className="ak-hero"><div className="ak-orb ak-orb-one"/><div className="ak-orb ak-orb-two"/><div className="ak-hero-copy"><span className="ak-eyebrow"><GraduationCap size={15}/> PUSAT KEGIATAN AKADEMIK</span><h1>Akademik <span>SMAN 7 Maros</span></h1><p>{isStudent?"Lihat agenda belajar, tugas kelas, pengumuman, dan tautan pembelajaran sekolah.":"Kelola jadwal, perangkat ajar, kegiatan kelas, dan tenggat administrasi dalam satu ruang kerja."}</p><div className="ak-hero-actions"><button onClick={()=>{setShowForm(v=>!v);setError("")}}><Plus size={17}/> Tambah data</button><button className="ak-ghost" onClick={()=>void load()}><RefreshCw size={16}/> Segarkan</button></div></div><div className="ak-hero-art"><div className="ak-book-stack"><BookOpen size={68}/><span>ACADEMIC HUB</span></div></div></div>
+ {isAdmin&&<section className="ak-assignment-panel" aria-label="Penugasan Guru Mapel Kelas">
+  <div className="ak-section-head"><div><span className="ak-eyebrow">ADMINISTRATOR</span><h2>Penugasan Guru–Mapel–Kelas</h2></div></div>
+  <div className="ak-assignment-form">
+   <label>Guru<select value={assignmentTeacherId} onChange={e=>setAssignmentTeacherId(e.target.value)}><option value="">Pilih guru</option>{adminTeachers.map(teacher=><option value={teacher.id} key={teacher.id}>{teacher.full_name}{teacher.nip?` · ${teacher.nip}`:""}</option>)}</select></label>
+   <label>Mata pelajaran<input list="ak-skl-subjects" value={assignmentSubject} onChange={e=>setAssignmentSubject(e.target.value)} placeholder="Contoh: Matematika"/><datalist id="ak-skl-subjects">{subjectSuggestions.map(subject=><option key={subject} value={subject}/>)}</datalist></label>
+   <label>Kelompok mapel<select value={assignmentGroup} onChange={e=>setAssignmentGroup(e.target.value as typeof assignmentGroup)}><option>Umum</option><option>Pilihan</option><option>Muatan Lokal</option></select></label>
+   <fieldset className="ak-assignment-classes"><legend>Kelas yang diajar</legend><div>{classOptions.map(classOption=><label key={classOption.id}><input type="checkbox" checked={assignmentClassIds.includes(classOption.id)} onChange={e=>setAssignmentClassIds(current=>e.target.checked?[...new Set([...current,classOption.id])]:current.filter(id=>id!==classOption.id))}/>{classOption.name}</label>)}</div></fieldset>
+   <button type="button" className="ak-submit" disabled={saving||!assignmentTeacherId||!assignmentSubject.trim()||!assignmentClassIds.length} onClick={()=>void saveTeacherAssignment()}>{saving?"Menyimpan…":"Simpan Penugasan"}</button>
+  </div>
+  <div className="ak-assignment-list">
+   {adminTeachers
+    .filter(teacher=>adminAssignments.some(item=>item.teacher_id===teacher.id))
+    .map(teacher=>{
+     const items=adminAssignments.filter(item=>item.teacher_id===teacher.id);
+     const isOpen=assignmentTeacherId===teacher.id;
+     return <article className={`ak-teacher-card${isOpen?" is-open":""}`} key={teacher.id}>
+      <button type="button" className="ak-teacher-card-head" onClick={()=>setAssignmentTeacherId(current=>current===teacher.id?"":teacher.id)} aria-expanded={isOpen}>
+       <div><strong>{teacher.full_name}</strong><span>{items.length} penugasan · {[...new Set(items.map(item=>item.subject))].join(", ")}</span></div>
+       <b>{isOpen?"Tutup":"Lihat kelas"}</b>
+      </button>
+      {isOpen&&<div className="ak-teacher-card-detail">
+       {[...new Map(items.map(item=>[`${item.subject}|${item.subject_group}`,{subject:item.subject,subject_group:item.subject_group,classIds:items.filter(value=>value.subject===item.subject&&value.subject_group===item.subject_group).map(value=>value.class_id)}])).values()].map(group=>{
+        const names=group.classIds.map(classId=>classOptions.find(option=>option.id===classId)?.name).filter(Boolean);
+        return <div className="ak-teacher-mapel" key={`${group.subject}-${group.subject_group}`}>
+         <div><strong>{group.subject}</strong><span>{group.subject_group}</span></div>
+         <div className="ak-teacher-classes">{names.map(name=><span key={name}>{name}</span>)}</div>
+         {items.filter(item=>item.subject===group.subject&&item.subject_group===group.subject_group).map(item=><button type="button" className="ak-teacher-remove" key={item.id} onClick={()=>void removeTeacherAssignment(item)} aria-label={`Hapus ${item.subject} dari ${classOptions.find(option=>option.id===item.class_id)?.name??"kelas"}`}>Hapus dari kelas</button>)}
+        </div>;
+       })}
+      </div>}
+     </article>;
+    })}
+   {!adminAssignments.length&&<p>Belum ada penugasan Guru–Mapel–Kelas pada tahun ajaran aktif.</p>}
+  </div>
+ </section>}
+ {userRole==="guru"&&teacherGradeContext&&teacherGradeContext.assignments.length>0&&<section className="ak-skl-grade-panel" aria-label="Input nilai SKL guru mapel">
+  <div className="ak-section-head"><div><span className="ak-eyebrow">NILAI SKL</span><h2>Input Nilai Mata Pelajaran</h2></div></div>
+  {teacherGradeContext.assignments.map(assignment=><div className="ak-grade-class" key={assignment.assignment_id}>
+   <h3>{assignment.subject} · {assignment.class_name}</h3>
+   <div className="ak-grade-table-wrap"><table><thead><tr><th>Siswa</th><th>NISN</th><th>Nilai saat ini</th><th>Nilai baru</th><th></th></tr></thead><tbody>
+    {teacherGradeContext.records.filter(record=>record.class_name===assignment.class_name).map(record=>{
+     const current=record.grades_json.find(grade=>grade.subject.toLocaleLowerCase("id-ID")===assignment.subject.toLocaleLowerCase("id-ID"));
+     const key=`${record.record_id}:${assignment.subject}`;
+     return <tr key={`${assignment.assignment_id}-${record.record_id}`}><td><strong>{record.student_name}</strong></td><td>{record.nisn}</td><td>{current?.score??"—"}</td><td><input type="number" min="0" max="100" step="0.01" aria-label={`Nilai ${assignment.subject} untuk ${record.student_name}`} value={gradeDrafts[key]??""} onChange={e=>setGradeDrafts(current=>({...current,[key]:e.target.value}))}/></td><td><button type="button" disabled={gradeSavingKey===key} onClick={()=>void saveTeacherGrade(record.record_id,assignment.subject)}>{gradeSavingKey===key?"Menyimpan…":"Simpan"}</button></td></tr>;
+    })}
+   </tbody></table></div>
+  </div>)}
+ </section>}
   <div className="ak-stats">{stats.map((s,i)=><div className={`ak-stat ${s.color}`} key={s.label} style={{animationDelay:`${i*80}ms`}}><div className="ak-stat-icon"><s.icon size={21}/></div><div><small>{s.label}</small><strong>{s.value}</strong></div></div>)}</div>
   {overdue>0&&<div className="ak-alert"><BellRing size={19}/><div><strong>{overdue} data melewati tenggat</strong><p>Periksa daftar administrasi dan agenda yang belum selesai.</p></div></div>}
   {error&&<div className="ak-message error">Gagal memproses data: {error}. Pastikan tabel akademik tersedia dan izin akses sesuai.</div>}{notice&&<div className="ak-message success"><CheckCircle2 size={17}/>{notice}</div>}

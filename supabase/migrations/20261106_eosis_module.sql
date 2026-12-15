@@ -136,8 +136,8 @@ CREATE TABLE IF NOT EXISTS public.pengaturan (
   kop_subjudul TEXT DEFAULT 'PEMILIHAN KETUA DAN WAKIL KETUA OSIS',
   kop_alamat TEXT DEFAULT '',
   kop_kontak TEXT DEFAULT '',
-  admin_username TEXT DEFAULT 'admin',
-  admin_password TEXT DEFAULT 'admin123',
+  admin_username TEXT,
+  admin_password TEXT,
   masa_bakti_mulai DATE,
   masa_bakti_selesai DATE,
   ditetapkan_di TEXT DEFAULT '',
@@ -150,8 +150,8 @@ CREATE TABLE IF NOT EXISTS public.pengaturan (
   kepala_sekolah_nip TEXT DEFAULT ''
 );
 
-INSERT INTO public.pengaturan (nama_sekolah, admin_username, admin_password)
-SELECT 'SMAN 7 MAROS', 'admin', 'admin123'
+INSERT INTO public.pengaturan (nama_sekolah)
+SELECT 'SMAN 7 MAROS'
 WHERE NOT EXISTS (SELECT 1 FROM public.pengaturan);
 
 CREATE TABLE IF NOT EXISTS public.kelas (

@@ -1,7 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { KeyboardEvent, SyntheticEvent } from "react";
+import type { CSSProperties, KeyboardEvent, SyntheticEvent } from "react";
 import { Building2, Check, ChevronDown, Landmark } from "lucide-react";
-import type { SchoolLetterhead, LetterheadSlot } from "../../services/masterDataService";
+import {
+  getSchoolLetterheadFontSizeStyle,
+  type LetterheadFontSizeKey,
+  type SchoolLetterhead,
+  type LetterheadSlot,
+} from "../../services/masterDataService";
 import "./SchoolLetterheadPicker.css";
 
 export function SchoolLetterheadPicker({
@@ -166,6 +171,12 @@ export function SchoolLetterheadPreview({
     image.dataset.fallbackApplied = "true";
     image.src = fallback;
   };
+  const fontStyle = (key: LetterheadFontSizeKey): CSSProperties | undefined => {
+    const fontSize = getSchoolLetterheadFontSizeStyle(letterhead, key);
+    return fontSize
+      ? { fontSize, whiteSpace: "normal" }
+      : undefined;
+  };
 
   return (
     <div
@@ -181,10 +192,10 @@ export function SchoolLetterheadPreview({
           onError={logoError("/logo-provinsi-sulsel.svg")}
         />
         <div className="school-letterhead-copy">
-          <p className="school-letterhead-government">PEMERINTAH PROVINSI SULAWESI SELATAN</p>
-          <p className="school-letterhead-department">DINAS PENDIDIKAN</p>
-          <h2>{letterhead.school_name || "UPT SMA NEGERI 7 MAROS"}</h2>
-          <p className="school-letterhead-address">{letterhead.letterhead}</p>
+          <p className="school-letterhead-government" style={fontStyle("government")}>PEMERINTAH PROVINSI SULAWESI SELATAN</p>
+          <p className="school-letterhead-department" style={fontStyle("department")}>DINAS PENDIDIKAN</p>
+          <h2 style={fontStyle("schoolName")}>{letterhead.school_name || "UPT SMA NEGERI 7 MAROS"}</h2>
+          <p className="school-letterhead-address" style={fontStyle("address")}>{letterhead.letterhead}</p>
         </div>
         {letterhead.layout === "2" && (
           <img

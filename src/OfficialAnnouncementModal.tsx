@@ -107,30 +107,58 @@ export default function OfficialAnnouncementModal({
   useEffect(() => {
     const initialLoad = window.setTimeout(() => void loadAnnouncements(), 0);
 
-    const channel = supabase
-      .channel(`official-announcements-${userId}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "school_announcements" },
-        () => void loadAnnouncements(),
-      )
-      .subscribe((status, error) => {
-        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          console.error(
-            "Pembaruan pengumuman realtime gagal:",
-            error?.message ?? "Kanal realtime tidak tersedia.",
+    let active = true;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let reconnectTimer = 0;
+    let reconnectDelay = 1_000;
+    const scheduleReconnect = () => {
+      if (!active || reconnectTimer) return;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = 0;
+        connect();
+      }, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
+    };
+    const connect = () => {
+      if (!active) return;
+      const nextChannel = supabase
+        .channel(`official-announcements-${userId}`)
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "school_announcements" },
+          () => void loadAnnouncements(),
+        );
+      channel = nextChannel;
+      nextChannel.subscribe((status, error) => {
+        if (!active || channel !== nextChannel) return;
+        if (status === "SUBSCRIBED") {
+          reconnectDelay = 1_000;
+          if (reconnectTimer) window.clearTimeout(reconnectTimer);
+          reconnectTimer = 0;
+          return;
+        }
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          console.warn(
+            "Kanal pengumuman real-time terputus; mencoba kembali:",
+            error?.message ?? "Kanal real-time tidak tersedia.",
           );
+          channel = null;
+          void supabase.removeChannel(nextChannel).then(scheduleReconnect, scheduleReconnect);
         }
       });
+    };
+    connect();
 
     const refresh = window.setInterval(() => {
       if (document.visibilityState === "visible") void loadAnnouncements();
     }, 60_000);
     return () => {
+      active = false;
       loadRequestRef.current += 1;
       window.clearTimeout(initialLoad);
       window.clearInterval(refresh);
-      void supabase.removeChannel(channel);
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (channel) void supabase.removeChannel(channel);
     };
   }, [loadAnnouncements, userId]);
 

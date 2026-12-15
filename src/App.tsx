@@ -1,4 +1,4 @@
-import { createElement, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createElement, Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import {
   ArrowRight,
@@ -76,6 +76,7 @@ import SmavenLearn from "./SmavenLearn";
 import Inventaris from "./InventarisDigital";
 import KeuanganDigital from "./KeuanganDigital";
 import PersuratanModule from "./PersuratanModule";
+import { GuestAccountAccess, GuestServicePortal } from "./features/guest/GuestAccess";
 import { SchoolProvider } from "./context/SchoolContext";
 import { useSchoolContext } from "./context/useSchoolContext";
 import { logAppActivity } from "./services/activityLogService";
@@ -92,6 +93,9 @@ import {
   type DashboardNotification,
 } from "./services/dashboardService";
 import { createModuleRegistry } from "./services/moduleRegistry";
+
+const KelulusanModule = lazy(() => import("./features/kelulusan/KelulusanModule"));
+const PublicSklVerification = lazy(() => import("./features/kelulusan/PublicSklVerification"));
 
 // Keep the existing animation-oriented JSX usable without requiring framer-motion.
 const motionComponents: Record<string, ComponentType<Record<string, unknown>>> = {};
@@ -172,6 +176,7 @@ const apps: AppItem[] = [
   { name: "Inventaris", description: "Aset, barang, dan ruangan", icon: Package, color: "#E35475", bg: "#FFE7ED", category: "Administrasi" },
   { name: "Keuangan", description: "Anggaran dan laporan keuangan", icon: Wallet, color: "#0D91B5", bg: "#DDF6FC", category: "Administrasi" },
   { name: "Akademik", description: "Jadwal, nilai, dan pembelajaran", icon: GraduationCap, color: "#5C66DC", bg: "#E9EAFF", category: "Akademik" },
+  { name: "Pengumuman Kelulusan", description: "Pengumuman resmi dan Surat Keterangan Lulus", icon: GraduationCap, color: "#13745D", bg: "#DFF6EA", category: "Akademik" },
   { name: "SMAVEN Learn", description: "Interactive Learning Experience", icon: BrainCircuit, color: "#246BFD", bg: "#E7F0FF", category: "Akademik" },
   { name: "Kesiswaan", description: "Prestasi, perizinan, dan kegiatan siswa", icon: Users, color: "#D34B99", bg: "#FFE6F4", category: "Layanan" },
   { name: "Bimbingan dan Konseling", description: "Layanan konseling dan tindak lanjut siswa", icon: HeartHandshake, color: "#7357A5", bg: "#EEE8FA", category: "Layanan" },
@@ -189,6 +194,7 @@ const moduleStatuses: Record<string, AppStatus> = {
   "Inventaris": "active",
   "Keuangan": "active",
   "Akademik": "active",
+  "Pengumuman Kelulusan": "active",
   "SMAVEN Learn": "active",
   "Kesiswaan": "active",
   "Bimbingan dan Konseling": "active",
@@ -210,6 +216,7 @@ const navGroups = [
   ]},
   { label: "AKADEMIK & LAYANAN", items: [
     { label: "Akademik", icon: GraduationCap },
+    { label: "Pengumuman Kelulusan", icon: GraduationCap },
     { label: "SMAVEN Learn", icon: BrainCircuit },
     { label: "Kesiswaan", icon: Users },
     { label: "Bimbingan dan Konseling", icon: HeartHandshake },
@@ -678,6 +685,9 @@ const roleLabels: Record<string, string> = {
   operator: "Operator Sekolah",
   kepala_tata_usaha: "Kepala Tata Usaha",
   staff_tata_usaha: "Staff Tata Usaha",
+  tata_usaha: "Tata Usaha",
+  pustakawan: "Pustakawan",
+  pengelola_inventaris: "Pengelola Inventaris",
   guru: "Guru",
   guru_bk: "Guru BK",
   siswa: "Siswa",
@@ -785,6 +795,7 @@ const roleAccess: Record<string, string[]> = {
     "Inventaris",
     "Keuangan",
     "Akademik",
+    "Pengumuman Kelulusan",
     "SMAVEN Learn",
     "Kesiswaan",
     "Bimbingan dan Konseling",
@@ -806,6 +817,7 @@ const roleAccess: Record<string, string[]> = {
     "Bimbingan dan Konseling",
     "Pemilihan OSIS",
     "Laporan & Analitik",
+    "Pengumuman Kelulusan",
   ],
   operator: [
     "Dashboard",
@@ -821,9 +833,11 @@ const roleAccess: Record<string, string[]> = {
     "Bimbingan dan Konseling",
     "Pemilihan OSIS",
     "Laporan & Analitik",
+    "Pengumuman Kelulusan",
   ],
   kepala_tata_usaha: [
     "Dashboard",
+    "Pengumuman Kelulusan",
     "Absensi Digital",
     "Persuratan",
     "Inventaris",
@@ -832,9 +846,10 @@ const roleAccess: Record<string, string[]> = {
   ],
   guru: [
     "Dashboard",
+    "Akademik",
+    "Pengumuman Kelulusan",
     "Persuratan",
     "Absensi Digital",
-    "Akademik",
     "SMAVEN Learn",
     "Bimbingan dan Konseling",
     "Perpustakaan",
@@ -847,6 +862,7 @@ const roleAccess: Record<string, string[]> = {
   ],
   siswa: [
     "Dashboard",
+    "Pengumuman Kelulusan",
     "Absensi Digital",
     "Akademik",
     "SMAVEN Learn",
@@ -859,16 +875,34 @@ const roleAccess: Record<string, string[]> = {
     "Persuratan",
     "Absensi Digital",
   ],
+  tata_usaha: [
+    "Dashboard",
+    "Persuratan",
+    "Absensi Digital",
+  ],
   tendik: [
     "Dashboard",
     "Persuratan",
     "Absensi Digital",
+  ],
+  pustakawan: [
+    "Dashboard",
+    "Perpustakaan",
+  ],
+  pengelola_inventaris: [
+    "Dashboard",
+    "Inventaris",
   ],
   bendahara: [
     "Dashboard",
     "Keuangan",
     "Persuratan",
     "Laporan & Analitik",
+  ],
+  wali_kelas: [
+    "Dashboard",
+    "Akademik",
+    "Pengumuman Kelulusan",
   ],
 };
 
@@ -968,16 +1002,17 @@ function AppContent() {
     refreshSchoolContext,
     contextError,
   } = useSchoolContext();
-  const dashboardUserName = formatDashboardName(
-    currentUser?.full_name || currentUser?.username,
-    currentUser?.role,
-  );
+  const dashboardUserName = currentUser?.role === "super_admin"
+    ? "Administrator"
+    : formatDashboardName(
+      currentUser?.full_name || currentUser?.username,
+      currentUser?.role,
+    );
   const currentUserRef = useRef<CachedSessionUser | null>(currentUser);
   useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
   const [loginSessionId, setLoginSessionId] = useState("");
-  const [automaticLogoutNotice, setAutomaticLogoutNotice] = useState("");
   const [sessionRecoveryMessage, setSessionRecoveryMessage] = useState("");
   const automaticLogoutInProgressRef = useRef(false);
   const loggedInUserId = currentUser?.id;
@@ -1013,7 +1048,6 @@ function AppContent() {
       }
       clearCachedSessionUser(userId);
       clearLoginSessionTracking(userId);
-      setAutomaticLogoutNotice("Sesi otomatis keluar karena aplikasi tidak dibuka selama lebih dari 2 menit.");
       setSessionRecoveryMessage(
         signOutError
           ? "Sesi lokal sudah dihapus, tetapi status sesi Supabase mungkin belum diperbarui karena koneksi dibatasi."
@@ -1199,7 +1233,7 @@ function AppContent() {
   const [query, setQuery] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenu, setMobileMenu] = useState(false);
-  const [loginPortal, setLoginPortal] = useState<"super_app" | "siswa" | "guru" | "tendik">("super_app");
+  const [loginPortal, setLoginPortal] = useState<"super_app" | "siswa" | "guru" | "tendik" | "tamu">("super_app");
   const [loginTheme, setLoginTheme] = useState<LoginTheme>(getInitialLoginTheme);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -1212,7 +1246,7 @@ useEffect(() => {
 
   void withTimeout(
     getMaintenanceStatus(),
-    8_000,
+    15_000,
     "Pemeriksaan status pemeliharaan melewati batas waktu.",
   )
     .then((status) => {
@@ -1249,7 +1283,7 @@ useEffect(() => {
 
   const timeoutId = window.setTimeout(() => {
     setToast("");
-  }, 7000);
+  }, 10_000);
 
   return () => {
     window.clearTimeout(timeoutId);
@@ -1333,24 +1367,49 @@ useEffect(() => {
     ["letter_requests", "finance_transactions", "inv_issues"]
       .forEach((table) => realtimeTables.add(table));
   }
-  let channel = supabase.channel(`dashboard-notifications-${account.id}`);
-  realtimeTables.forEach((table) => {
-    channel = channel.on(
-      "postgres_changes",
-      { event: "*", schema: "public", table },
-      () => {
-        if (realtimeRefreshTimer) window.clearTimeout(realtimeRefreshTimer);
-        realtimeRefreshTimer = window.setTimeout(() => void refreshFeed(true), 1000);
-      },
-    );
-  });
-  channel.subscribe((status, error) => {
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+  let channel: ReturnType<typeof supabase.channel> | null = null;
+  let reconnectTimer = 0;
+  let reconnectDelay = 1_000;
+  const scheduleReconnect = () => {
+    if (!active || reconnectTimer) return;
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = 0;
+      connect();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
+  };
+  const connect = () => {
+    if (!active) return;
+    const nextChannel = supabase.channel(`dashboard-notifications-${account.id}`);
+    realtimeTables.forEach((table) => {
+      nextChannel.on(
+        "postgres_changes",
+        { event: "*", schema: "public", table },
+        () => {
+          if (realtimeRefreshTimer) window.clearTimeout(realtimeRefreshTimer);
+          realtimeRefreshTimer = window.setTimeout(() => void refreshFeed(true), 1000);
+        },
+      );
+    });
+    channel = nextChannel;
+    nextChannel.subscribe((status, error) => {
+      if (!active || channel !== nextChannel) return;
+      if (status === "SUBSCRIBED") {
+        reconnectDelay = 1_000;
+        if (reconnectTimer) window.clearTimeout(reconnectTimer);
+        reconnectTimer = 0;
+        return;
+      }
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
         const message = error?.message ?? "Kanal notifikasi real-time tidak tersedia.";
-        if (active) setDashboardFeedError((current) => current || message);
-        console.error("Kanal notifikasi dashboard gagal:", message);
+        setDashboardFeedError((current) => current || message);
+        console.warn("Kanal notifikasi dashboard terputus; mencoba kembali:", message);
+        channel = null;
+        void supabase.removeChannel(nextChannel).then(scheduleReconnect, scheduleReconnect);
       }
     });
+  };
+  connect();
   const intervalId = window.setInterval(() => {
     if (document.visibilityState === "visible") void refreshFeed();
   }, 10 * 60_000);
@@ -1370,9 +1429,10 @@ useEffect(() => {
     active = false;
     window.clearInterval(intervalId);
     if (realtimeRefreshTimer) window.clearTimeout(realtimeRefreshTimer);
+    if (reconnectTimer) window.clearTimeout(reconnectTimer);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     setDashboardFeedLoading(false);
-    void supabase.removeChannel(channel);
+    if (channel) void supabase.removeChannel(channel);
   };
 }, [
   currentUser,
@@ -2313,6 +2373,74 @@ useEffect(() => {
         return;
       }
 
+      const { data: guestAccount, error: guestAccountError } = await withTimeout(
+        Promise.resolve(supabase
+          .from("guest_accounts")
+          .select("email,full_name,status,expires_at")
+          .eq("user_id", userId)
+          .maybeSingle()),
+        12_000,
+        "Pemeriksaan Akun Tamu melewati batas waktu.",
+      );
+
+      if (syncId !== sessionSyncId || !mounted) return;
+
+      if (guestAccountError) {
+        if (isTemporarySessionFailure(guestAccountError)) {
+          retryScheduled = true;
+          const staleAccount = currentUserRef.current?.id === userId
+            ? currentUserRef.current
+            : readCachedSessionUser(userId);
+          scheduleSessionRecovery(syncId, staleAccount);
+          return;
+        }
+        console.error("Akun Tamu gagal diperiksa:", guestAccountError);
+        setAuthError(`Akun Tamu belum dapat diverifikasi: ${guestAccountError.message}`);
+        return;
+      }
+
+      if (guestAccount) {
+        if (
+          guestAccount.status !== "active"
+          || Date.parse(guestAccount.expires_at) <= Date.now()
+        ) {
+          const { error: expiredSignOutError } = await supabase.auth.signOut({ scope: "local" });
+          clearCachedSessionUser(userId);
+          currentUserRef.current = null;
+          setCurrentUser(null);
+          setActivePage("Dashboard");
+          setAuthError(expiredSignOutError
+            ? `Akun Tamu kedaluwarsa dan logout lokal gagal: ${expiredSignOutError.message}`
+            : "Masa berlaku Akun Tamu telah berakhir.");
+          return;
+        }
+
+        recoveryAttempt = 0;
+        setSessionRecoveryMessage("");
+        setAuthError("");
+        setActivePage("Akun Tamu");
+        const nextGuestUser = {
+          id: userId,
+          username: guestAccount.email,
+          role: "tamu",
+        };
+        writeCachedSessionUser(nextGuestUser);
+        currentUserRef.current = currentUserRef.current?.id === userId
+          ? { ...currentUserRef.current, ...nextGuestUser }
+          : nextGuestUser;
+        setSupabaseStatus("Database terhubung");
+        setCurrentUser((currentUser) => {
+          const mergedUser = currentUser?.id === userId
+            ? { ...currentUser, ...nextGuestUser }
+            : currentUserRef.current?.id === userId
+              ? currentUserRef.current
+              : nextGuestUser;
+          currentUserRef.current = mergedUser;
+          return mergedUser;
+        });
+        return;
+      }
+
       const { data: profile, error: profileError } = await withTimeout(Promise.resolve(supabase
         .from("profiles")
         .select("id, username, role, status")
@@ -2463,7 +2591,6 @@ useEffect(() => {
     if (session?.user.id) {
       setLoginSessionId(getLoginSessionMarker(session.user.id));
     }
-    setAutomaticLogoutNotice("");
     setAuthReady(false);
     setAuthError("");
     setSessionRecoveryMessage("");
@@ -2913,12 +3040,54 @@ const handleModuleOpen = (name: string) => {
 };
 
   
+const [xiiHomeroomUserId, setXiiHomeroomUserId] = useState("");
+const homeroomUserId = currentUser?.id ?? "";
+const isXiiHomeroomRole = ["guru", "wali_kelas"].includes(currentUser?.role ?? "");
+useEffect(() => {
+  if (!isXiiHomeroomRole || !homeroomUserId) return;
+
+  let active = true;
+  void supabase
+    .from("classes")
+    .select("name,grade_level")
+    .eq("homeroom_teacher_id", homeroomUserId)
+    .then(({ data, error }) => {
+      if (!active) return;
+      if (error) {
+        console.error("Kelas perwalian untuk akses kelulusan gagal dimuat:", error);
+        setXiiHomeroomUserId("");
+        return;
+      }
+
+      const hasXiiHomeroom = (data ?? []).some((schoolClass) => {
+        const gradeLevel = String(schoolClass.grade_level ?? "").trim().toLocaleUpperCase("id-ID");
+        const className = String(schoolClass.name ?? "").trim().toLocaleUpperCase("id-ID");
+        return /^(?:KELAS\s*)?(?:XII|12)(?:\b|$)/.test(gradeLevel)
+          || /^(?:KELAS\s*)?(?:XII|12)(?:\b|$)/.test(className);
+      });
+      setXiiHomeroomUserId(hasXiiHomeroom ? homeroomUserId : "");
+    });
+
+  return () => {
+    active = false;
+  };
+}, [homeroomUserId, isXiiHomeroomRole]);
+
+const canManageGraduation = ["super_admin", "operator", "kepala_tata_usaha", "kepala_sekolah"]
+  .includes(currentUser?.role ?? "");
+const canAccessGraduation = canManageGraduation
+  || currentUser?.role === "siswa"
+  || currentUser?.role === "guru"
+  || (isXiiHomeroomRole && xiiHomeroomUserId === homeroomUserId);
 const teacherAdditionalRoles = currentUser?.additional_roles ?? [];
 const isTeacherRole = ["guru", "guru_bk"].includes(currentUser?.role ?? "");
 const canAccessKesiswaan = !isTeacherRole
   || teacherAdditionalRoles.includes("Wakasek Kesiswaan");
 const isDashboard = activePage === "Dashboard";
 const jobSpecificPages = [
+  ...(isTeacherRole && teacherAdditionalRoles.includes("Wakasek Kurikulum")
+    ? ["Akademik"]
+    : []),
   ...(isTeacherRole && teacherAdditionalRoles.includes("Wakasek Kesiswaan")
     ? ["Kesiswaan"]
     : []),
@@ -2935,7 +3104,9 @@ const roleAllowedPages = [...new Set([
   "Dashboard",
   ]),
   ...jobSpecificPages,
-])];
+])].filter((name) =>
+  name !== "Pengumuman Kelulusan" || canAccessGraduation
+);
 const isSuperAdmin = currentUser?.role === "super_admin";
 const showAttendanceAndLettersDashboard = [
   "guru",
@@ -3246,23 +3417,44 @@ const renderManagedUserTable = (
     );
   }
 
-if (!currentUser) {
+  const publicVerificationToken = new URLSearchParams(window.location.search).get("verify_skl");
+  if (publicVerificationToken) {
+    return (
+      <Suspense fallback={<div className="graduation-loading" role="status">Memeriksa keaslian SKL…</div>}>
+        <PublicSklVerification token={publicVerificationToken} />
+      </Suspense>
+    );
+  }
+
+  if (!currentUser) {
   const portals = [
-    { id: "super_app" as const, label: "Super App", roles: [] },
+    { id: "super_app" as const, label: "Super App", roles: ["super_admin", "operator"] },
     { id: "siswa" as const, label: "Siswa", roles: ["siswa"] },
-    { id: "guru" as const, label: "Guru / Guru BK", roles: ["guru", "guru_bk"] },
-    { id: "tendik" as const, label: "Tendik / Staff", roles: ["staff_tata_usaha", "kepala_tata_usaha", "tendik"] },
+    { id: "guru" as const, label: "Guru", roles: ["guru", "guru_bk"] },
+    {
+      id: "tendik" as const,
+      label: "Tenaga Kependidikan",
+      roles: [
+        "tendik",
+        "kepala_sekolah",
+        "staff_tata_usaha",
+        "tata_usaha",
+        "kepala_tata_usaha",
+        "tata_usaha",
+        "bendahara",
+        "pustakawan",
+        "pengelola_inventaris",
+      ],
+    },
   ];
-  const portal = portals.find((item) => item.id === loginPortal) ?? portals[0];
+  const maintenanceActive = maintenanceStatus?.is_active ?? false;
+  const effectiveLoginPortal = maintenanceActive ? "super_app" : loginPortal;
+  const availablePortals = maintenanceActive
+    ? portals.filter((item) => item.id === "super_app")
+    : portals;
+  const portal = portals.find((item) => item.id === effectiveLoginPortal) ?? portals[0];
   return (
     <div className={`login-portal-shell login-theme-${loginTheme}`}>
-      <MaintenanceBanner />
-      {automaticLogoutNotice && (
-        <div className="session-recovery-banner" role="status">
-          <span>{automaticLogoutNotice}</span>
-          <button type="button" onClick={() => setAutomaticLogoutNotice("")}>Tutup</button>
-        </div>
-      )}
       {sessionRecoveryMessage && (
         <div className="session-recovery-banner" role="status">
           <span>{sessionRecoveryMessage}</span>
@@ -3277,37 +3469,40 @@ if (!currentUser) {
           </button>
         </div>
       )}
-      <div className="login-portal-tabs" aria-label="Pilih portal login">
-        {portals.map((item) => (
-          <button
-            type="button"
-            className={loginPortal === item.id ? "active" : ""}
-            key={item.id}
-            onClick={() => setLoginPortal(item.id)}
-            aria-pressed={loginPortal === item.id}
-          >
-            {item.label}
+      {effectiveLoginPortal === "tamu" ? (
+        <>
+          <button type="button" className="guest-portal-back" onClick={() => setLoginPortal("super_app")}>
+            Kembali ke Portal Warga Sekolah
           </button>
-        ))}
-      </div>
-      <Login
-        key={loginPortal}
-        moduleName={portal.label === "Super App" ? "Super App SMAN 7 MAROS" : `Portal ${portal.label}`}
-        allowedRoles={portal.roles}
-        loginTheme={loginTheme}
-        maintenanceActive={maintenanceStatus?.is_active ?? false}
-        maintenanceMessage={maintenanceStatus?.message ?? "Aplikasi sedang dalam perbaikan atau pembaruan. Silakan cek kembali beberapa saat lagi."}
-        onThemeChange={setLoginTheme}
-        onLoginSuccess={(user) => {
-          writeCachedSessionUser(user);
-          setLoginSessionId(getLoginSessionMarker(user.id));
-          setAutomaticLogoutNotice("");
-          currentUserRef.current = user;
-          setAuthError("");
-          setCurrentUser(user);
-          setActivePage("Dashboard");
-        }}
-      />
+          <GuestAccountAccess />
+        </>
+      ) : (
+        <>
+          <Login
+            key={effectiveLoginPortal}
+            moduleName={portal.label === "Super App" ? "Super App SMAN 7 MAROS" : `Portal ${portal.label}`}
+            allowedRoles={portal.roles}
+            portalOptions={availablePortals}
+            selectedPortalId={effectiveLoginPortal}
+            onPortalChange={(portalId) => {
+              const selectedPortal = availablePortals.find((item) => item.id === portalId);
+              if (selectedPortal) setLoginPortal(selectedPortal.id);
+            }}
+            loginTheme={loginTheme}
+            maintenanceActive={maintenanceActive}
+            onThemeChange={setLoginTheme}
+            onGuestLogin={() => setLoginPortal("tamu")}
+            onLoginSuccess={(user) => {
+              writeCachedSessionUser(user);
+              setLoginSessionId(getLoginSessionMarker(user.id));
+              currentUserRef.current = user;
+              setAuthError("");
+              setCurrentUser(user);
+              setActivePage("Dashboard");
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -3327,6 +3522,15 @@ if (maintenanceStatus?.is_active && currentUser.role !== "super_admin") {
         </button>
       </section>
     </main>
+  );
+}
+
+if (currentUser.role === "tamu") {
+  return (
+    <GuestServicePortal
+      userId={currentUser.id}
+      onBack={() => setActivePage("Dashboard")}
+    />
   );
 }
 
@@ -3363,6 +3567,11 @@ const moduleFullscreenComponents: Partial<Record<string, ReactNode>> = {
   "Bimbingan dan Konseling": <KesiswaanBK key="bimbingan-konseling" currentUser={currentUser} userRole={currentUser.role} module="bimbingan-konseling" onOpenParentLetter={openParentLetter} />,
   "Pemilihan OSIS": <PemilihanOSISModule hasAuthenticatedUser={Boolean(currentUser)} userId={currentUser.id} />,
   "Laporan & Analitik": <LaporanAnalitik userRole={currentUser.role} />,
+  "Pengumuman Kelulusan": (
+    <Suspense fallback={<div className="graduation-loading" role="status">Memuat modul kelulusan…</div>}>
+      <KelulusanModule currentUser={currentUser} />
+    </Suspense>
+  ),
   "Pengaturan": currentUser.role === "super_admin"
     ? <PengaturanIntegrasi onModulesUpdated={refreshSettingsContext} moduleCatalog={appModuleCatalog} />
     : <AccountSettings
@@ -3441,7 +3650,7 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
 
       <aside className={`sidebar ${sidebarOpen ? "" : "sidebar-collapsed"} ${mobileMenu ? "sidebar-mobile-open" : ""}`}>
         <div className="brand">
-          <div className="brand-logo"><img src="/logo-sekolah.png" alt="Logo SMAN 7 Maros" /></div>
+          <div className="brand-logo"><img src="/logo-sman7.svg" alt="Logo Super App SMAN 7 Maros" /></div>
           {sidebarOpen && (
             <div className="brand-copy">
               <strong>SMAN 7 MAROS</strong>
@@ -3656,7 +3865,9 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
   Status Supabase: {supabaseStatus}
 </p>
                     <DashboardDateTime />
-                    <h1>Selamat datang {dashboardUserName} di<br /><span>Super App SMAN 7 Maros!</span></h1>
+                    <h1>{currentUser?.role === "super_admin"
+                      ? "Selamat Datang Administrator di Super App SMAN 7 Maros"
+                      : <>Selamat datang {dashboardUserName} di<br /><span>Super App SMAN 7 Maros!</span></>}</h1>
                     <p>Satu pintu untuk mengelola layanan dan aktivitas sekolah dengan lebih mudah, cepat, dan terintegrasi.</p>
                     <button className="welcome-button" onClick={() => document.getElementById("app-directory")?.scrollIntoView({ behavior: "smooth" })}>Jelajahi aplikasi <ArrowRight size={17} /></button>
                   </div>

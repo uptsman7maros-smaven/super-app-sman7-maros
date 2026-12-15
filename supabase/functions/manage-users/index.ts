@@ -61,6 +61,7 @@ export default {
         const action = body?.action;
         const operatorActions = [
           "delete-master-records",
+          "cleanup-graduates",
           "sync-student-status",
           "sync-teacher-account",
         ];
@@ -226,6 +227,190 @@ export default {
               masterRecordDeleted: true,
               accountDeleted: true,
               accountFound: true,
+            });
+          }
+
+          return json({ results });
+        }
+
+        if (action === "cleanup-graduates") {
+          const campaignId = body.campaign_id;
+          if (
+            typeof campaignId !== "string" ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(campaignId)
+          ) {
+            return json({ error: "Kampanye kelulusan tidak valid." }, 400);
+          }
+
+          const { data: jobs, error: queueError } = await admin.rpc(
+            "queue_graduation_cleanup",
+            { p_campaign_id: campaignId },
+          );
+          if (queueError) {
+            console.error("Antrean pembersihan lulusan gagal dibuat:", queueError);
+            return json({ error: "Pembersihan belum memenuhi syarat atau antrean gagal dibuat." }, 409);
+          }
+          if (!Array.isArray(jobs)) {
+            return json({ error: "Respons antrean pembersihan lulusan tidak valid." }, 500);
+          }
+
+          const results = [];
+          for (const job of jobs) {
+            const studentId = typeof job.student_id === "string" ? job.student_id : "";
+            const nisn = typeof job.nisn === "string" ? job.nisn : "";
+            const studentName = typeof job.student_name === "string" ? job.student_name : "";
+            let profileId = typeof job.profile_id === "string" ? job.profile_id : null;
+            if (!studentId || !nisn || !studentName) {
+              results.push({
+                id: studentId || "unknown",
+                deleted: false,
+                masterRecordDeleted: false,
+                accountDeleted: false,
+                error: "Data antrean lulusan tidak lengkap.",
+              });
+              continue;
+            }
+
+            if (!profileId) {
+              const { data: profile, error: profileError } = await admin
+                .from("profiles")
+                .select("id, role")
+                .eq("username", nisn)
+                .eq("role", "siswa")
+                .maybeSingle();
+              if (profileError) {
+                results.push({
+                  id: studentId,
+                  deleted: false,
+                  masterRecordDeleted: false,
+                  accountDeleted: false,
+                  error: "Akun lulusan gagal diperiksa.",
+                });
+                continue;
+              }
+              profileId = profile?.id ?? null;
+            }
+
+            if (profileId) {
+              const { data: linkedProfile, error: linkedProfileError } = await admin
+                .from("profiles")
+                .select("id, role")
+                .eq("id", profileId)
+                .maybeSingle();
+              if (linkedProfileError) {
+                results.push({
+                  id: studentId,
+                  deleted: false,
+                  masterRecordDeleted: false,
+                  accountDeleted: false,
+                  error: "Akun lulusan gagal diverifikasi; data tidak dihapus.",
+                });
+                continue;
+              }
+              if (!linkedProfile) profileId = null;
+              if (linkedProfile && linkedProfile.role !== "siswa") {
+                results.push({
+                  id: studentId,
+                  deleted: false,
+                  masterRecordDeleted: false,
+                  accountDeleted: false,
+                  error: "Akun tertaut bukan akun siswa; data tidak dihapus.",
+                });
+                continue;
+              }
+
+              if (linkedProfile) {
+                const { error: banError } = await admin.auth.admin.updateUserById(
+                  linkedProfile.id,
+                  { ban_duration: "876000h" },
+                );
+                if (banError && banError.status !== 404) {
+                  console.error("Akun lulusan gagal diblokir sebelum dihapus:", banError);
+                  results.push({
+                    id: studentId,
+                    deleted: false,
+                    masterRecordDeleted: false,
+                    accountDeleted: false,
+                    error: "Akun lulusan gagal dinonaktifkan; data siswa tidak dihapus.",
+                  });
+                  continue;
+                }
+
+                const { data: disabledProfile, error: disableProfileError } = await admin
+                  .from("profiles")
+                  .update({ status: "disabled", updated_at: new Date().toISOString() })
+                  .eq("id", linkedProfile.id)
+                  .eq("role", "siswa")
+                  .select("id")
+                  .maybeSingle();
+                if (disableProfileError || !disabledProfile) {
+                  console.error("Profil lulusan gagal dinonaktifkan:", disableProfileError);
+                  results.push({
+                    id: studentId,
+                    deleted: false,
+                    masterRecordDeleted: false,
+                    accountDeleted: false,
+                    error: "Profil lulusan gagal dinonaktifkan; data siswa tidak dihapus.",
+                  });
+                  continue;
+                }
+
+                const { error: authDeleteError } = await admin.auth.admin.deleteUser(linkedProfile.id);
+                if (authDeleteError && authDeleteError.status !== 404) {
+                  console.error("Akun Auth lulusan gagal dihapus:", authDeleteError);
+                  results.push({
+                    id: studentId,
+                    deleted: false,
+                    masterRecordDeleted: false,
+                    accountDeleted: false,
+                    error: "Akun telah dinonaktifkan tetapi gagal dihapus; jalankan pembersihan kembali.",
+                  });
+                  continue;
+                }
+              }
+            }
+
+            const { data: deletedStudentId, error: finalizeError } = await admin.rpc(
+              "finalize_graduation_cleanup",
+              { p_campaign_id: campaignId, p_student_id: studentId },
+            );
+            if (finalizeError || deletedStudentId !== studentId) {
+              console.error("Data lulusan gagal dibersihkan:", finalizeError);
+              results.push({
+                id: studentId,
+                deleted: false,
+                masterRecordDeleted: false,
+                accountDeleted: Boolean(profileId),
+                accountFound: Boolean(profileId),
+                error: "Akun sudah dinonaktifkan/dihapus, tetapi data siswa gagal dibersihkan; jalankan kembali.",
+              });
+              continue;
+            }
+
+            const { error: queueDeleteError } = await admin
+              .from("graduation_cleanup_queue")
+              .delete()
+              .eq("campaign_id", campaignId)
+              .eq("student_id", studentId);
+            if (queueDeleteError) {
+              console.error("Antrean pembersihan lulusan gagal ditutup:", queueDeleteError);
+              results.push({
+                id: studentId,
+                deleted: false,
+                masterRecordDeleted: true,
+                accountDeleted: Boolean(profileId),
+                accountFound: Boolean(profileId),
+                error: "Data sudah dibersihkan tetapi antrean belum ditutup; jalankan kembali.",
+              });
+              continue;
+            }
+
+            results.push({
+              id: studentId,
+              deleted: true,
+              masterRecordDeleted: true,
+              accountDeleted: Boolean(profileId),
+              accountFound: Boolean(profileId),
             });
           }
 

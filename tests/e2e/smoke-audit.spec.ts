@@ -67,7 +67,7 @@ test("pre-auth page loads and login form is usable", async ({ page }) => {
     page.getByRole("heading", { name: "Masuk ke Super App" }),
   ).toBeVisible();
 
-  const usernameInput = page.getByLabel("Username", { exact: true });
+  const usernameInput = page.getByLabel("NIP", { exact: true });
   const passwordInput = page.getByLabel("Password", { exact: true });
   await expect(usernameInput).toBeVisible();
   await expect(passwordInput).toBeVisible();
@@ -97,7 +97,7 @@ test("authenticated dashboard and active modules load without browser errors", a
   const errors = monitorBrowserErrors(page);
 
   await page.goto("/");
-  await page.getByLabel("Username", { exact: true }).fill(username!);
+  await page.getByLabel("NIP", { exact: true }).fill(username!);
   await page.getByLabel("Password", { exact: true }).fill(password!);
   await page.getByRole("button", { name: /Masuk ke Super App/ }).click();
 

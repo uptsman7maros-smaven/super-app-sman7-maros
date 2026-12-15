@@ -31,11 +31,33 @@ export type SchoolSettings = {
   logo_url_2: string;
   letterhead_2: string;
   province_logo_url: string;
+  letterhead_1_government_font_size_pt?: number;
+  letterhead_1_department_font_size_pt?: number;
+  letterhead_1_school_name_font_size_pt?: number;
+  letterhead_1_address_font_size_pt?: number;
+  letterhead_2_government_font_size_pt?: number;
+  letterhead_2_department_font_size_pt?: number;
+  letterhead_2_school_name_font_size_pt?: number;
+  letterhead_2_address_font_size_pt?: number;
+  letterhead_3_government_font_size_pt?: number;
+  letterhead_3_department_font_size_pt?: number;
+  letterhead_3_school_name_font_size_pt?: number;
+  letterhead_3_address_font_size_pt?: number;
   principal_name?: string | null;
   principal_nip?: string | null;
 };
 
 export type LetterheadSlot = "1" | "2" | "3";
+export type LetterheadFontSizeKey = "government" | "department" | "schoolName" | "address";
+export type SchoolLetterheadFontSizes = Record<LetterheadFontSizeKey, number>;
+
+export const DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES: SchoolLetterheadFontSizes = {
+  government: 15,
+  department: 16,
+  schoolName: 18,
+  address: 8,
+};
+
 export type SchoolLetterhead = {
   layout: LetterheadSlot;
   school_name: string;
@@ -44,6 +66,7 @@ export type SchoolLetterhead = {
   logo_url: string;
   province_logo_url: string;
   school_logo_url: string;
+  font_sizes: SchoolLetterheadFontSizes;
 };
 
 export const DEFAULT_SCHOOL_LETTERHEAD_ADDRESS =
@@ -58,7 +81,13 @@ function officialSchoolName(value: string) {
 }
 
 export function getSchoolLetterhead(
-  settings: Pick<SchoolSettings, "school_name" | "npsn" | "logo_url" | "letterhead" | "logo_url_2" | "letterhead_2" | "province_logo_url"> | null,
+  settings: Pick<SchoolSettings, "school_name" | "npsn" | "logo_url" | "letterhead" | "logo_url_2" | "letterhead_2" | "province_logo_url"
+    | "letterhead_1_government_font_size_pt" | "letterhead_1_department_font_size_pt"
+    | "letterhead_1_school_name_font_size_pt" | "letterhead_1_address_font_size_pt"
+    | "letterhead_2_government_font_size_pt" | "letterhead_2_department_font_size_pt"
+    | "letterhead_2_school_name_font_size_pt" | "letterhead_2_address_font_size_pt"
+    | "letterhead_3_government_font_size_pt" | "letterhead_3_department_font_size_pt"
+    | "letterhead_3_school_name_font_size_pt" | "letterhead_3_address_font_size_pt"> | null,
   slot: LetterheadSlot,
 ): SchoolLetterhead {
   const provinceLogoUrl =
@@ -71,6 +100,13 @@ export function getSchoolLetterhead(
     typeof settings?.logo_url === "string" ? settings.logo_url.trim() : "";
   const schoolLogoUrl = alternateSchoolLogo || primarySchoolLogo || "/logo-sekolah.png";
   const thirdLetterheadLogo = "/logo-kop-3.png";
+  const fontSize = (key: LetterheadFontSizeKey) => {
+    const column = `letterhead_${slot}_${key === "schoolName" ? "school_name" : key}_font_size_pt` as const;
+    const value = settings?.[column];
+    return typeof value === "number" && Number.isInteger(value) && value >= 6 && value <= 36
+      ? value
+      : DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES[key];
+  };
   return {
     layout: slot,
     school_name: officialSchoolName(settings?.school_name || "SMAN 7 Maros"),
@@ -79,7 +115,22 @@ export function getSchoolLetterhead(
     province_logo_url: slot === "3" ? thirdLetterheadLogo : provinceLogoUrl,
     school_logo_url: schoolLogoUrl,
     letterhead: (slot === "2" ? settings?.letterhead_2 : settings?.letterhead)?.trim() || DEFAULT_SCHOOL_LETTERHEAD_ADDRESS,
+    font_sizes: {
+      government: fontSize("government"),
+      department: fontSize("department"),
+      schoolName: fontSize("schoolName"),
+      address: fontSize("address"),
+    },
   };
+}
+
+export function getSchoolLetterheadFontSizeStyle(
+  letterhead: SchoolLetterhead,
+  key: LetterheadFontSizeKey,
+) {
+  return letterhead.font_sizes[key] === DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES[key]
+    ? undefined
+    : `${letterhead.font_sizes[key]}pt`;
 }
 
 export type AcademicYear = {
@@ -228,7 +279,7 @@ export async function loadSchoolContextData(
       loadIdentity(account),
       supabase
         .from("school_settings")
-        .select("id, school_name, npsn, academic_year, logo_url, letterhead, logo_url_2, letterhead_2, province_logo_url, principal_name, principal_nip")
+        .select("id, school_name, npsn, academic_year, logo_url, letterhead, logo_url_2, letterhead_2, province_logo_url, principal_name, principal_nip, letterhead_1_government_font_size_pt, letterhead_1_department_font_size_pt, letterhead_1_school_name_font_size_pt, letterhead_1_address_font_size_pt, letterhead_2_government_font_size_pt, letterhead_2_department_font_size_pt, letterhead_2_school_name_font_size_pt, letterhead_2_address_font_size_pt, letterhead_3_government_font_size_pt, letterhead_3_department_font_size_pt, letterhead_3_school_name_font_size_pt, letterhead_3_address_font_size_pt")
         .order("id")
         .limit(1)
         .maybeSingle(),
@@ -338,7 +389,7 @@ export async function searchClasses(search = ""): Promise<ClassOption[]> {
   return data ?? [];
 }
 
-export type SchoolPanelSettings = Pick<SchoolSettings, "id" | "school_name" | "npsn"> & {
+export type SchoolPanelSettings = Pick<SchoolSettings, "id" | "school_name" | "npsn" | "academic_year"> & {
   school_address: string | null;
   principal_name: string | null;
   principal_nip: string | null;
@@ -389,6 +440,7 @@ function parseSchoolPanelSettings(value: unknown): SchoolPanelSettings | null {
     typeof row.id !== "number"
     || !nullableText(row.school_name)
     || !nullableText(row.npsn)
+    || !nullableText(row.academic_year)
     || !nullableText(row.school_address)
     || !nullableText(row.principal_name)
     || !nullableText(row.principal_nip)
@@ -400,6 +452,7 @@ function parseSchoolPanelSettings(value: unknown): SchoolPanelSettings | null {
     id: row.id,
     school_name: typeof row.school_name === "string" ? row.school_name : "",
     npsn: typeof row.npsn === "string" ? row.npsn : "",
+    academic_year: typeof row.academic_year === "string" ? row.academic_year : "",
     school_address: typeof row.school_address === "string" ? row.school_address : null,
     principal_name: typeof row.principal_name === "string" ? row.principal_name : null,
     principal_nip: typeof row.principal_nip === "string" ? row.principal_nip : null,
@@ -470,7 +523,7 @@ export async function loadDataIndukSchoolPanelData(signal?: AbortSignal): Promis
     ] = await Promise.all([
       capture(supabase
         .from("school_settings")
-        .select("id, school_name, npsn, school_address, principal_name, principal_nip, latitude, longitude, geofence_radius_meters")
+        .select("id, school_name, npsn, academic_year, school_address, principal_name, principal_nip, latitude, longitude, geofence_radius_meters")
         .order("id")
         .limit(1)
         .abortSignal(controller.signal)

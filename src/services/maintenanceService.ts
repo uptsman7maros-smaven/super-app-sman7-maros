@@ -39,31 +39,76 @@ export function subscribeToMaintenanceStatus(
   onStatus: (status: MaintenanceStatus) => void,
   onError: (error: Error) => void,
 ) {
-  const channel = supabase
-    .channel(`app-maintenance-status-${++maintenanceChannelId}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "UPDATE",
-        schema: "public",
-        table: "app_maintenance_status",
-        filter: "id=eq.1",
-      },
-      (payload) => {
-        if (!isMaintenanceStatus(payload.new)) {
-          onError(new Error("Pembaruan status pemeliharaan tidak valid."));
-          return;
-        }
-        onStatus(payload.new);
-      },
-    )
-    .subscribe((status, error) => {
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-        onError(error ?? new Error("Sinkronisasi status pemeliharaan terputus."));
+  let disposed = false;
+  let channel: ReturnType<typeof supabase.channel> | null = null;
+  let reconnectTimer = 0;
+  let reconnectDelay = 1_000;
+
+  function scheduleReconnect() {
+    if (disposed || reconnectTimer) return;
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = 0;
+      connect();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
+  }
+
+  function reconnect(staleChannel: ReturnType<typeof supabase.channel>) {
+    if (channel !== staleChannel) return;
+    channel = null;
+    void supabase.removeChannel(staleChannel).then(scheduleReconnect, scheduleReconnect);
+  }
+
+  function connect() {
+    if (disposed) return;
+
+    const nextChannel = supabase
+      .channel(`app-maintenance-status-${++maintenanceChannelId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "app_maintenance_status",
+          filter: "id=eq.1",
+        },
+        (payload) => {
+          if (!isMaintenanceStatus(payload.new)) {
+            onError(new Error("Pembaruan status pemeliharaan tidak valid."));
+            return;
+          }
+          onStatus(payload.new);
+        },
+      );
+
+    channel = nextChannel;
+    nextChannel.subscribe((status, error) => {
+      if (disposed || channel !== nextChannel) return;
+
+      if (status === "SUBSCRIBED") {
+        reconnectDelay = 1_000;
+        if (reconnectTimer) window.clearTimeout(reconnectTimer);
+        reconnectTimer = 0;
+        return;
       }
+
+      if (status === "TIMED_OUT" || status === "CHANNEL_ERROR" || status === "CLOSED") {
+        reconnect(nextChannel);
+        return;
+      }
+
+      if (error) onError(error);
     });
+  }
+
+  connect();
 
   return () => {
-    void supabase.removeChannel(channel);
+    disposed = true;
+    if (reconnectTimer) window.clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    const currentChannel = channel;
+    channel = null;
+    if (currentChannel) void supabase.removeChannel(currentChannel);
   };
 }

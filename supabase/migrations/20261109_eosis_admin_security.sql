@@ -83,11 +83,8 @@ BEGIN
 END;
 $$;
 
--- Restore the default login only when no administrator account exists.
--- Existing custom credentials are never overwritten.
+-- Create the credential table without provisioning default credentials.
 DO $$
-DECLARE
-  admin_count BIGINT;
 BEGIN
   CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -97,21 +94,5 @@ BEGIN
     password_hash TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
-
-  EXECUTE 'SELECT COUNT(*) FROM public.admin_users' INTO admin_count;
-  IF admin_count = 0 THEN
-    INSERT INTO public.admin_users(username, password_hash)
-    VALUES ('admin', crypt('admin123', gen_salt('bf')));
-  END IF;
-
-  IF EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = 'public' AND table_name = 'pengaturan'
-  ) THEN
-    UPDATE public.pengaturan
-    SET admin_username = 'admin', admin_password = 'admin123'
-    WHERE id = (SELECT id FROM public.pengaturan ORDER BY id LIMIT 1)
-      AND NULLIF(TRIM(COALESCE(admin_username, '')), '') IS NULL;
-  END IF;
 END;
 $$;

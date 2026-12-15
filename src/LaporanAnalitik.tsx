@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAutoDismissMessage } from './hooks/useAutoDismissMessage';
 import { supabase } from './lib/supabase';
 import { logAppActivity } from './services/activityLogService';
 import './LaporanAnalitik.css';
@@ -26,6 +27,7 @@ export default function LaporanAnalitik({ userRole = "" }: { userRole?: string }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  useAutoDismissMessage(message, setMessage);
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({ audience: 'Semua pengguna', target_group: 'Semua pengguna', category: 'Umum' });

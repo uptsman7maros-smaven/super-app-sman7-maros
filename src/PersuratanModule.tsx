@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useAutoDismissMessage } from './hooks/useAutoDismissMessage'
 import type { Session } from '@supabase/supabase-js'
 import {
   LayoutDashboard, FilePlus2, Files, Inbox, Send, Archive, ClipboardCheck, Search, Bell,
@@ -15,7 +16,7 @@ import { logAppActivity } from './services/activityLogService'
 import { useSchoolContext } from './context/useSchoolContext'
 import PersonPicker from './components/shared/PersonPicker'
 import { SchoolLetterheadPicker } from './components/shared/SchoolLetterheadPicker'
-import { getSchoolLetterhead, type LetterheadSlot, type SchoolSettings } from './services/masterDataService'
+import { getSchoolLetterhead, getSchoolLetterheadFontSizeStyle, type LetterheadFontSizeKey, type LetterheadSlot, type SchoolSettings } from './services/masterDataService'
 import type { PersonOption } from './services/masterDataService'
 import './PersuratanModule.css'
 
@@ -30,6 +31,8 @@ type LetterDocumentMarkup = { html: string; header: string; paperSize: PaperSize
 type PrincipalSignatureSlot = { id: number; page: number; context: string }
 type PrincipalSignatureOccurrence = PrincipalSignatureSlot & {
   element: Element
+  positionElement: Element
+  nameElement: Element
   positionStart: number
   positionEnd: number
   start: number
@@ -122,7 +125,9 @@ type IncomingLetter = {
   external_number: string
   sender: string
   subject: string
+  letter_date: string | null
   received_date: string
+  letter_nature: string
   follow_up_status: string
 }
 type LetterDisposition = {
@@ -412,6 +417,11 @@ function renderTemplateContent(
       const normalized = name.toLocaleLowerCase('id-ID')
       if (hideRequesterIdentity && requesterFields.has(normalized)) return ''
       const value = valueByName.get(normalized)
+      if (
+        normalized === 'skl_html'
+        && values.template_source === 'graduation_skl'
+        && typeof value === 'string'
+      ) return sanitizeTemplateHtml(value)
       if (value !== undefined && value !== null && String(value).trim()) return escapeHtml(String(value))
       if (normalized === 'nomor_surat') return '[Menunggu Nomor dari Kepala TU]'
       if (OFFICE_TOKEN_NAMES.has(normalized)) return `[${labelByName.get(normalized) ?? name}]`
@@ -434,13 +444,17 @@ function makeLetterheadHtml(settings: SchoolSettings | null, slot: LetterheadSlo
   if(logoPosition==='none')return ''
   const header = getSchoolLetterhead(settings, slot)
   const safeImageUrl = (url: string) => /^(?:https?:\/\/|\/(?!\/))/i.test(url) ? escapeHtml(url) : ''
+  const fontStyle = (key: LetterheadFontSizeKey) => {
+    const fontSize = getSchoolLetterheadFontSizeStyle(header, key)
+    return fontSize ? ` style="font-size:${fontSize};white-space:normal"` : ''
+  }
   return `<div class="letter-document-header kop-${header.layout} logo-${logoPosition}">
     <img class="province-logo" src="${safeImageUrl(header.province_logo_url)}" alt="">
     <div class="letter-document-heading">
-      <p>PEMERINTAH PROVINSI SULAWESI SELATAN</p>
-      <p>DINAS PENDIDIKAN</p>
-      <h2>${escapeHtml(header.school_name)}</h2>
-      <p>${escapeHtml(header.letterhead)}</p>
+      <p${fontStyle('government')}>PEMERINTAH PROVINSI SULAWESI SELATAN</p>
+      <p${fontStyle('department')}>DINAS PENDIDIKAN</p>
+      <h2${fontStyle('schoolName')}>${escapeHtml(header.school_name)}</h2>
+      <p${fontStyle('address')}>${escapeHtml(header.letterhead)}</p>
     </div>
     ${header.layout === '2' ? `<img class="school-logo" src="${safeImageUrl(header.school_logo_url)}" alt="">` : ''}
     <div class="letter-document-rules"></div>
@@ -709,7 +723,7 @@ function followsTembusanSection(element:Element,root:Element) {
 
 function getPrincipalSignatureLayout(html:string,principalName:string):PrincipalSignatureLayout|null {
   const name=principalName.trim()
-  if(!name||html.length>MAX_SIGNATURE_HTML_LENGTH||typeof DOMParser==='undefined')return null
+  if(html.length>MAX_SIGNATURE_HTML_LENGTH||typeof DOMParser==='undefined')return null
   const parsed=new DOMParser().parseFromString('','text/html')
   const root=parsed.createElement('div')
   root.innerHTML=html
@@ -718,6 +732,75 @@ function getPrincipalSignatureLayout(html:string,principalName:string):Principal
   const candidates:PrincipalSignatureOccurrence[]=[]
   const candidateElements=Array.from(root.querySelectorAll('p,td,th,div,li,table,tbody,tr'))
   const pageBreaks=getPageBreakBoundaries(root)
+  const directSignatureContainers=Array.from(root.querySelectorAll('td,th'))
+    .filter(element=>/\bkepala\s+sekolah\b/i.test(element.textContent||''))
+  for(const container of directSignatureContainers){
+    const positionNode=Array.from(container.querySelectorAll('*'))
+      .flatMap(element=>Array.from(element.childNodes))
+      .find((node):node is Text=>node.nodeType===Node.TEXT_NODE
+        &&/^kepala\s+(?:sekolah|upt|sman(?:\s+[a-z0-9.-]+)*)\s*[,.:]?\s*$/i.test(node.textContent?.trim()||''))
+    if(!positionNode)continue
+    const positionElement=(positionNode.parentElement?.closest('p,td,th,div,li,span') as HTMLElement|null)||positionNode.parentElement
+    if(!positionElement)continue
+    const nameCandidateNodes=Array.from(container.querySelectorAll('*'))
+      .flatMap(element=>Array.from(element.childNodes))
+      .filter((node):node is Text=>{
+        if(node.nodeType!==Node.TEXT_NODE)return false
+        const text=node.textContent?.trim()||''
+        if(!text||/^kepala\s+sekolah\b|^nip\b|^mallawa\b|^[-—]\s*$/i.test(text))return false
+        if(text===positionNode.textContent?.trim())return false
+        return true
+      })
+    const nameNode=nameCandidateNodes.find(node=>{
+      const text=node.textContent?.trim()||''
+      return name?text.toLocaleLowerCase('id-ID').includes(name.toLocaleLowerCase('id-ID')):false
+    })||nameCandidateNodes.find(node=>{
+      const element=node.parentElement
+      if(!element)return false
+      const style=parsed.defaultView?.getComputedStyle(element)
+      return style?.textDecoration?.includes('underline')
+        ||style?.fontWeight==='bold'
+        ||/^(?:bold|[7-9]\d\d)$/.test(style?.fontWeight||'')
+    })||nameCandidateNodes.find(node=>{
+      const text=node.textContent?.trim()||''
+      return /[A-Za-z].*,/.test(text)
+    })||nameCandidateNodes[0]
+    if(!nameNode)continue
+    const nameElement=(nameNode.parentElement?.closest('p,td,th,div,li,span') as HTMLElement|null)||nameNode.parentElement
+    if(!nameElement)continue
+    const positionText=positionNode.textContent||''
+    const positionStart=positionText.search(/kepala\s+(?:sekolah|upt|sman(?:\s+[a-z0-9.-]+)*)/i)
+    if(positionStart<0)continue
+    const positionLength=positionText.slice(positionStart).trim().replace(/[,.:]$/,'').length
+    const nameText=nameNode.textContent||''
+    const nameStart=name
+      ?nameText.toLocaleLowerCase('id-ID').indexOf(name.toLocaleLowerCase('id-ID'))
+      :0
+    const matchedNameLength=name&&nameStart>=0?name.length:nameText.trim().length
+    const resolvedNameStart=nameStart>=0?nameStart:0
+    const slotRange=parsed.createRange()
+    slotRange.setStartBefore(container)
+    slotRange.collapse(true)
+    const page=1+pageBreaks.filter(boundary=>{
+      const boundaryRange=parsed.createRange()
+      if(boundary.position==='before')boundaryRange.setStartBefore(boundary.element)
+      else boundaryRange.setStartAfter(boundary.element)
+      boundaryRange.collapse(true)
+      return boundaryRange.compareBoundaryPoints(Range.START_TO_START,slotRange)<=0
+    }).length
+    candidates.push({
+      id:candidates.length+1,
+      page,
+      context:`Kepala Sekolah · ${nameText.trim()}`,
+      element:nameElement,
+      positionElement,
+      nameElement,
+      positionStart,
+      positionEnd:positionStart+positionLength,
+      start:resolvedNameStart,
+      end:resolvedNameStart+matchedNameLength,
+    })
+  }
   const budget:SignatureTextBudget={remainingSteps:MAX_SIGNATURE_WALK_STEPS,remainingText:MAX_SIGNATURE_TEXT_LENGTH}
   const textNodeIds=new WeakMap<Text,number>()
   let nextTextNodeId=1
@@ -730,6 +813,133 @@ function getPrincipalSignatureLayout(html:string,principalName:string):Principal
   }
   const candidateKeys=new Set<string>()
   let candidateCount=0
+  const directPositionNodes=Array.from(root.querySelectorAll('p,td,th,div,li,span'))
+    .flatMap(element=>Array.from(element.childNodes))
+    .filter((node):node is Text=>node.nodeType===Node.TEXT_NODE
+      &&/^kepala\s+(?:sekolah|upt|sman(?:\s+[a-z0-9.-]+)*)\s*[,.:]?\s*$/i.test(node.textContent?.trim()||''))
+  for(const positionNode of directPositionNodes){
+    const positionElement=(positionNode.parentElement?.closest('p,td,th,div,li,span') as HTMLElement|null)||positionNode.parentElement
+    if(!positionElement)continue
+    const container=(positionElement.closest('td,th') as HTMLElement|null)
+      ||(positionElement.parentElement as HTMLElement|null)
+    if(!container)continue
+    const nameNode=Array.from(container.querySelectorAll('*'))
+      .flatMap(element=>Array.from(element.childNodes))
+      .filter((node):node is Text=>node.nodeType===Node.TEXT_NODE)
+      .find(node=>{
+        const text=node.textContent?.trim()||''
+        if(!text||/^kepala\s+sekolah\b|^nip\b|^mallawa\b/i.test(text)||node===positionNode)return false
+        const element=node.parentElement
+        if(!element)return false
+        const style=parsed.defaultView?.getComputedStyle(element)
+        return style?.textDecoration?.includes('underline')
+          ||style?.fontWeight==='bold'
+          ||/^(?:bold|[7-9]\d\d)$/.test(style?.fontWeight||'')
+          ||(name?text.toLocaleLowerCase('id-ID').includes(name.toLocaleLowerCase('id-ID')):false)
+      })
+    if(!nameNode)continue
+    const nameText=nameNode.textContent||''
+    const nameStart=name
+      ?nameText.toLocaleLowerCase('id-ID').indexOf(name.toLocaleLowerCase('id-ID'))
+      :0
+    const nameLength=name&&nameStart>=0?name.length:nameText.trim().length
+    if(nameStart<0&&name)continue
+    const nameElement=(nameNode.parentElement?.closest('p,td,th,div,li,span') as HTMLElement|null)||nameNode.parentElement
+    if(!nameElement)continue
+    const positionText=positionNode.textContent||''
+    const positionStart=positionText.search(/kepala\s+(?:sekolah|upt|sman(?:\s+[a-z0-9.-]+)*)/i)
+    if(positionStart<0)continue
+    const positionLength=positionText.slice(positionStart).trim().replace(/[,.:]$/,'').length
+    const slotRange=parsed.createRange()
+    slotRange.setStartBefore(container)
+    slotRange.collapse(true)
+    const page=1+pageBreaks.filter(boundary=>{
+      const boundaryRange=parsed.createRange()
+      if(boundary.position==='before')boundaryRange.setStartBefore(boundary.element)
+      else boundaryRange.setStartAfter(boundary.element)
+      boundaryRange.collapse(true)
+      return boundaryRange.compareBoundaryPoints(Range.START_TO_START,slotRange)<=0
+    }).length
+    candidates.push({
+      id:0,
+      page,
+      context:`Kepala Sekolah · ${nameText.trim()}`,
+      element:nameElement,
+      positionElement,
+      nameElement,
+      positionStart,
+      positionEnd:positionStart+positionLength,
+      start:nameStart,
+      end:nameStart+nameLength,
+    })
+    candidateCount+=1
+  }
+  if(!candidates.length){
+    const allTextNodes=Array.from(root.querySelectorAll('*'))
+      .flatMap(element=>Array.from(element.childNodes))
+      .filter((node):node is Text=>node.nodeType===Node.TEXT_NODE)
+    for(const positionNode of allTextNodes){
+      const positionText=positionNode.textContent?.trim()||''
+      if(!/^kepala\s+(?:sekolah|upt|sman(?:\s+[a-z0-9.-]+)*)\s*[,.:]?\s*$/i.test(positionText))continue
+      const positionElement=(positionNode.parentElement?.closest('td,th,p,div,li,span') as HTMLElement|null)||positionNode.parentElement
+      if(!positionElement)continue
+      const signatureContainer=(positionElement.closest('td,th') as HTMLElement|null)
+        ||(positionElement.parentElement as HTMLElement|null)
+      if(!signatureContainer)continue
+      const nameNodes=Array.from(signatureContainer.querySelectorAll('*'))
+        .flatMap(element=>Array.from(element.childNodes))
+        .filter((node):node is Text=>node.nodeType===Node.TEXT_NODE)
+      let nameNode=name&&nameNodes.find(node=>node.textContent?.toLocaleLowerCase('id-ID').includes(name.toLocaleLowerCase('id-ID')))
+      if(!nameNode){
+        nameNode=nameNodes.find(node=>{
+          const text=node.textContent?.trim()||''
+          if(!text||node===positionNode||/^mallawa\b|^nip\b|kepala\s+sekolah/i.test(text))return false
+          const element=node.parentElement
+          if(!element)return false
+          const style=parsed.defaultView?.getComputedStyle(element)
+          return style?.textDecoration?.includes('underline')
+            ||style?.fontWeight==='bold'
+            ||/^(?:bold|[7-9]\d\d)$/.test(style?.fontWeight||'')
+        })
+      }
+      if(!nameNode)continue
+      const nameText=nameNode.textContent||''
+      const normalizedNameInNode=name&&nameText.toLocaleLowerCase('id-ID').includes(name.toLocaleLowerCase('id-ID'))
+        ?name
+        :nameText.trim()
+      if(!normalizedNameInNode)continue
+      const nameStart=nameText.toLocaleLowerCase('id-ID').indexOf(normalizedNameInNode.toLocaleLowerCase('id-ID'))
+      const nameEnd=nameStart<0?nameText.length:nameStart+normalizedNameInNode.length
+      const positionStart=(positionNode.textContent||'').search(/kepala\s+(?:sekolah|upt|sman(?:\s+[a-z0-9.-]+)*)/i)
+      const positionEnd=positionStart<0?(positionNode.textContent||'').length:positionStart+((positionNode.textContent||'').slice(positionStart).trim().replace(/[,.:]$/,'').length)
+      const nameElement=(nameNode.parentElement?.closest('td,th,p,div,li,span') as HTMLElement|null)||nameNode.parentElement
+      if(!nameElement||nameStart<0)continue
+      const slotRange=parsed.createRange()
+      slotRange.setStartBefore(signatureContainer)
+      slotRange.collapse(true)
+      const page=1+pageBreaks.filter(boundary=>{
+        const boundaryRange=parsed.createRange()
+        if(boundary.position==='before')boundaryRange.setStartBefore(boundary.element)
+        else boundaryRange.setStartAfter(boundary.element)
+        boundaryRange.collapse(true)
+        return boundaryRange.compareBoundaryPoints(Range.START_TO_START,slotRange)<=0
+      }).length
+      candidates.push({
+        id:0,
+        page,
+        context:`Kepala Sekolah · ${normalizedNameInNode}`,
+        element:nameElement,
+        positionElement,
+        nameElement,
+        positionStart,
+        positionEnd,
+        start:nameStart,
+        end:nameEnd,
+      })
+      candidateCount+=1
+      if(candidateCount>=MAX_SIGNATURE_CANDIDATES)break
+    }
+  }
   for(const element of candidateElements){
     if(budget.remainingSteps<=0)return null
     budget.remainingSteps-=1
@@ -760,6 +970,7 @@ function getPrincipalSignatureLayout(html:string,principalName:string):Principal
       lineStart=lineBreak+1
     }
     if(!titleLines.length)continue
+    if(!name)continue
     let searchOffset=0
     let matchCount=0
     while(matchCount<MAX_SIGNATURE_CANDIDATES&&candidateCount<MAX_SIGNATURE_CANDIDATES){
@@ -811,13 +1022,62 @@ function getPrincipalSignatureLayout(html:string,principalName:string):Principal
       }).length
       candidates.push({
         id:0,page,context,element,
+        positionElement:element,
+        nameElement:element,
         positionStart:title.roleStart,positionEnd:title.roleEnd,
         start,end,
       })
       candidateCount+=1
     }
   }
-  const occurrences=candidates
+  if(!candidates.length){
+    const textNodes=Array.from(root.querySelectorAll('*'))
+      .flatMap(element=>Array.from(element.childNodes))
+      .filter((node):node is Text=>node.nodeType===Node.TEXT_NODE)
+    const nameNode=textNodes.find(node=>node.textContent?.toLocaleLowerCase('id-ID').includes(normalizedName))
+    const positionNode=textNodes.find(node=>/^kepala\s+(?:sekolah|upt|sman(?:\s+[a-z0-9.-]+)*)\s*[,.:]?\s*$/i.test(node.textContent?.trim()||''))
+    if(nameNode&&positionNode){
+      const nameElement=(nameNode.parentElement?.closest('p,td,th,div,li,span') as HTMLElement|null)||nameNode.parentElement
+      const positionElement=(positionNode.parentElement?.closest('p,td,th,div,li,span') as HTMLElement|null)||positionNode.parentElement
+      if(nameElement&&positionElement){
+        const nameText=nameNode.textContent||''
+        const nameStart=nameText.toLocaleLowerCase('id-ID').indexOf(normalizedName)
+        const positionText=positionNode.textContent||''
+        const positionStart=positionText.search(/kepala\s+(?:sekolah|upt|sman(?:\s+[a-z0-9.-]+)*)/i)
+        if(nameStart>=0&&positionStart>=0){
+          const nameEnd=nameStart+name.length
+          const positionEnd=positionStart+(positionText.slice(positionStart).trim().replace(/[,.:]$/,'').length)
+          const slotRange=parsed.createRange()
+          slotRange.setStartBefore(nameElement)
+          slotRange.collapse(true)
+          const page=1+pageBreaks.filter(boundary=>{
+            const boundaryRange=parsed.createRange()
+            if(boundary.position==='before')boundaryRange.setStartBefore(boundary.element)
+            else boundaryRange.setStartAfter(boundary.element)
+            boundaryRange.collapse(true)
+            return boundaryRange.compareBoundaryPoints(Range.START_TO_START,slotRange)<=0
+          }).length
+          candidates.push({
+            id:0,
+            page,
+            context:`Kepala Sekolah · ${name}`,
+            element:nameElement,
+            positionElement,
+            nameElement,
+            positionStart,
+            positionEnd,
+            start:nameStart,
+            end:nameEnd,
+          })
+        }
+      }
+    }
+  }
+  const uniqueCandidates=new Map<Element,PrincipalSignatureOccurrence>()
+  for(const candidate of candidates){
+    if(!uniqueCandidates.has(candidate.nameElement))uniqueCandidates.set(candidate.nameElement,candidate)
+  }
+  const occurrences=[...uniqueCandidates.values()]
   occurrences.sort((first,second)=>{
     if(first.element===second.element)return first.start-second.start
     return first.element.compareDocumentPosition(second.element)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1
@@ -852,14 +1112,17 @@ function renderPrincipalTteCodes(html:string,principalName:string,selectedSlotId
       return first.element.compareDocumentPosition(second.element)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1
     })
   for(const occurrence of mappedOccurrences){
-    wrapSignatureAnchor(occurrence.element,occurrence.start,occurrence.end,occurrence.id,'name')
-    wrapSignatureAnchor(occurrence.element,occurrence.positionStart,occurrence.positionEnd,occurrence.id,'position')
-    occurrence.element.classList.add('letter-kepsek-tte-scope')
+    wrapSignatureAnchor(occurrence.nameElement,occurrence.start,occurrence.end,occurrence.id,'name')
+    wrapSignatureAnchor(occurrence.positionElement,occurrence.positionStart,occurrence.positionEnd,occurrence.id,'position')
+    let scope:HTMLElement|null=occurrence.positionElement as HTMLElement
+    while(scope&&!scope.contains(occurrence.nameElement))scope=scope.parentElement
+    if(!scope)scope=occurrence.nameElement as HTMLElement
+    scope.classList.add('letter-kepsek-tte-scope')
     const code=parsed.createElement('span')
     code.className='letter-kepsek-tte-code'
     code.dataset.tteSlotId=String(occurrence.id)
     code.textContent=codeBySlot.get(occurrence.id)||''
-    occurrence.element.append(code)
+    scope.append(code)
   }
   return root.innerHTML
 }
@@ -1272,7 +1535,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   const [logoPosition,setLogoPosition]=useState<LogoPosition>('top')
   const [loading,setLoading]=useState(true), [sessionReady,setSessionReady]=useState(false), [busy,setBusy]=useState(false), [error,setError]=useState('')
   const [expiryClock,setExpiryClock]=useState(()=>Date.now())
-  const [pdfBusy,setPdfBusy]=useState(false), [printing,setPrinting]=useState(false)
+  const [printing,setPrinting]=useState(false)
   const [requests,setRequests]=useState<LetterRequest[]>([]), [templates,setTemplates]=useState<LetterTemplate[]>([]), [incoming,setIncoming]=useState<IncomingLetter[]>([]), [outgoing,setOutgoing]=useState<OutgoingLetter[]>([])
   const [dispositions,setDispositions]=useState<LetterDisposition[]>([])
   const [dispositionAssignees,setDispositionAssignees]=useState<DispositionAssignee[]>([])
@@ -1281,6 +1544,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   const [categories,setCategories]=useState<LetterCategory[]>([])
   const [signatories,setSignatories]=useState<LetterSignatory[]>([])
   const [notifications,setNotifications]=useState<LetterNotification[]>([]), [search,setSearch]=useState(''), [toast,setToast]=useState('')
+  useAutoDismissMessage(toast,setToast)
   const [modal,setModal]=useState<LetterModal>(null), [form,setForm]=useState<LetterForm>({})
   const [templateFields,setTemplateFields]=useState<TemplateField[]>([])
   const [editingTemplateId,setEditingTemplateId]=useState<string|null>(null)
@@ -1335,7 +1599,6 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
         setRequestData({})
         setPersonFields({})
         setToast('Format Surat Panggilan belum tersedia. Hubungi Operator Persuratan agar template dapat digunakan.')
-        window.setTimeout(()=>setToast(''),5000)
         onStudentPrefillHandled?.()
         return
       }
@@ -1370,7 +1633,6 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       setRequestData(data)
       setPersonFields(people)
       setToast('Data siswa dan konteks BK sudah diisi otomatis. Tinjau lalu simpan sebagai draft.')
-      window.setTimeout(()=>setToast(''),5000)
       onStudentPrefillHandled?.()
     },0)
     return ()=>window.clearTimeout(timerId)
@@ -1536,7 +1798,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       .subscribe()
     return ()=>{void supabase.removeChannel(channel)}
   },[sessionUserId])
-  function notify(msg:string){setToast(msg);setTimeout(()=>setToast(''),3200)}
+  function notify(msg:string){setToast(msg)}
   async function markNotificationRead(notification:LetterNotification){
     if(notification.is_read)return
     const {error}=await supabase.from('letter_notifications').update({is_read:true}).eq('id',notification.id)
@@ -1646,6 +1908,12 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
     const year=new Date().getFullYear()
     const defaultSigner=findPrincipal(signatories)
     const requestTemplate=templates.find(template=>template.id===request.template_id)
+    const requiresNumber=requestTemplate?.requires_number??(request.letter_templates?.requires_number!==false)
+    const categoryId=requestTemplate?.category_id??request.letter_templates?.category_id
+    if(requiresNumber&&!categoryId){
+      notify(`Kategori format "${requestTemplate?.name||request.letter_templates?.name||request.subject}" belum ditentukan. Edit format surat dan pilih kategori sebelum menerbitkan nomor.`)
+      return
+    }
     const ktuFields=(requestTemplate?.fields_schema||request.letter_templates?.fields_schema||[])
       .filter(field=>TU_COMPLETABLE_TOKEN_NAMES.has(field.name.toLocaleLowerCase('id-ID')))
     const ktuValues=Object.fromEntries(ktuFields.map(field=>[
@@ -1817,9 +2085,15 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
     else{notify('Template diaktifkan kembali');await loadAll(true)}
   }
   async function createTemplate(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();setBusy(true)
+    e.preventDefault()
+    setBusy(true)
     if(!session){notify('Sesi login tidak tersedia. Masuk kembali untuk melanjutkan.');setBusy(false);return}
     if(!canManageTemplates){notify('Hanya Administrator atau Operator yang dapat mengelola format surat.');setBusy(false);return}
+    if(form.requires_number!=='false'&&!String(form.category_id||'')){
+      notify('Pilih kategori surat untuk format yang memerlukan nomor.')
+      setBusy(false)
+      return
+    }
     const html=String(form.html_content||'').trim()
     if(!html){notify('Isi format surat wajib diisi.');setBusy(false);return}
     const fields=detectTemplateFields(html,templateFields)
@@ -2024,6 +2298,56 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       setBusy(false)
     }
   }
+  function printDisposition(disposition:LetterDisposition){
+    if(printing)return
+    const linkedLetter=incoming.find(item=>item.id===disposition.incoming_id)
+    if(!linkedLetter){
+      notify('Detail surat masuk tidak tersedia untuk mencetak lembar disposisi.')
+      return
+    }
+    const assignedName=dispositionAssignees.find(item=>item.user_id===disposition.assigned_to)?.full_name
+      ||(disposition.assigned_to===session?.user.id?person?.full_name:null)
+      ||'Staf Tata Usaha'
+    const html=`<article class="letter-template-body disposition-print-sheet">
+      <h1>LEMBAR DISPOSISI</h1>
+      <table class="disposition-print-table">
+        <tbody>
+          <tr><th>Asal surat</th><td>${escapeHtml(linkedLetter.sender)}</td><th>Sifat surat</th><td>${escapeHtml(linkedLetter.letter_nature||'Biasa')}</td></tr>
+          <tr><th>Nomor surat</th><td>${escapeHtml(linkedLetter.external_number)}</td><th>Tanggal surat</th><td>${escapeHtml(formatIssueDate(linkedLetter.letter_date)||'—')}</td></tr>
+          <tr><th>Perihal</th><td colspan="3">${escapeHtml(linkedLetter.subject)}</td></tr>
+          <tr><th>Tanggal diterima</th><td colspan="3">${escapeHtml(formatIssueDate(linkedLetter.received_date)||'—')}</td></tr>
+        </tbody>
+      </table>
+      <section class="disposition-print-section">
+        <h2>Diteruskan kepada</h2>
+        <p>${escapeHtml(assignedName)}</p>
+        ${disposition.due_date?`<small>Batas tindak lanjut: ${escapeHtml(formatIssueDate(disposition.due_date))}</small>`:''}
+      </section>
+      <section class="disposition-print-section">
+        <h2>Isi disposisi</h2>
+        <p class="disposition-print-instruction">${escapeHtml(disposition.instruction)}</p>
+      </section>
+      <section class="disposition-print-section">
+        <h2>Catatan / tindak lanjut</h2>
+        <p class="disposition-print-note">${escapeHtml(disposition.follow_up_note||'')}</p>
+        <small>Status: ${escapeHtml(dispositionStatusLabels[disposition.status])} · Tanggal disposisi: ${escapeHtml(new Date(disposition.created_at).toLocaleDateString('id-ID'))}</small>
+      </section>
+      <div class="disposition-print-signatures">
+        <div><strong>Kepala Sekolah</strong><span>Paraf</span><i></i></div>
+        <div><strong>Kepala Tata Usaha</strong><span>Paraf</span><i></i></div>
+        <div><strong>Penerima disposisi</strong><span>${escapeHtml(assignedName)}</span><i></i></div>
+      </div>
+    </article>`
+    setPrinting(true)
+    setPrintTarget({
+      html,
+      header:makeLetterheadHtml(schoolSettings,letterheadSlot,'top'),
+      paperSize:'A4',
+      marginsMm:normalizePageMargins({top:14,right:15,bottom:15,left:15}),
+      isDraft:false,
+      title:'Lembar Disposisi',
+    })
+  }
   async function downloadOutgoingAttachment(path:string){
     const {data,error}=await supabase.storage.from('letter-files').createSignedUrl(path,60)
     if(error){notify(`Lampiran surat keluar gagal dibuka: ${error.message}`);return}
@@ -2042,10 +2366,18 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
     const activeTemplate=templates.find(template=>template.id===request.template_id)
     const issued=Array.isArray(request.letter_issued)?request.letter_issued[0]:request.letter_issued
     const savedTteSnapshot=requestWantsPrincipalTte(request)?issued?.tte_html_snapshot:''
-    const html=savedTteSnapshot||activeTemplate?.html_content||request.letter_templates?.html_content||issued?.html_snapshot||''
+    const isGraduationSkl=request.form_data?.template_source==='graduation_skl'
+    const graduationSklHtml=typeof request.form_data?.skl_html==='string'?request.form_data.skl_html:''
+    const html=savedTteSnapshot
+      ||(isGraduationSkl&&graduationSklHtml?graduationSklHtml:'')
+      ||activeTemplate?.html_content||request.letter_templates?.html_content||issued?.html_snapshot||''
     const fields=activeTemplate?.fields_schema||request.letter_templates?.fields_schema||[]
     if(!html)return null
     const values=requestDocumentValues(request,schoolSettings,signatories)
+    const sklLetterheadSlot=request.form_data?.skl_letterhead_slot
+    const requestLetterheadSlot=isGraduationSkl&&['1','2','3'].includes(String(sklLetterheadSlot))
+      ?String(sklLetterheadSlot) as LetterheadSlot
+      :letterheadSlot
     const hasValidTteAnchors=Boolean(savedTteSnapshot&&hasPrincipalTteAnchors(savedTteSnapshot))
     const renderedHtml=savedTteSnapshot
       ?hasValidTteAnchors?savedTteSnapshot:stripPrincipalTteMarkup(savedTteSnapshot)
@@ -2055,13 +2387,23 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
         fields,
         Boolean(activeTemplate?.hide_requester_identity||request.letter_templates?.hide_requester_identity),
       )
-    const tteSlots=Array.isArray(request.tte_kepsek_slots)?request.tte_kepsek_slots:[]
+    const principalName=String(values.nama_kepala_sekolah||'').trim()
+    const isGraduationTte=isGraduationSkl&&requestWantsPrincipalTte(request)
+    const tteSlots=Array.isArray(request.tte_kepsek_slots)&&request.tte_kepsek_slots.length
+      ?request.tte_kepsek_slots
+      :isGraduationTte?[1]:[]
     return {
       html:applyPrincipalTte&&requestWantsPrincipalTte(request)&&!hasValidTteAnchors
-        ?renderPrincipalTteCodes(renderedHtml,String(values.nama_kepala_sekolah||''),tteSlots)
+        ?renderPrincipalTteCodes(renderedHtml,principalName,tteSlots)
         :renderedHtml,
-      header:makeLetterheadHtml(schoolSettings,letterheadSlot,activeTemplate?.page_settings?.logo_position||request.letter_templates?.page_settings?.logo_position||'top'),
-      paperSize:normalizePaperSize(activeTemplate?.page_settings?.size||request.letter_templates?.page_settings?.size),
+      header:makeLetterheadHtml(
+        schoolSettings,
+        requestLetterheadSlot,
+        isGraduationSkl?'top':activeTemplate?.page_settings?.logo_position||request.letter_templates?.page_settings?.logo_position||'top',
+      ),
+      paperSize:isGraduationSkl
+        ?((request.form_data?.skl_paper_size==='A4'||request.form_data?.skl_paper_size==='F4')?request.form_data.skl_paper_size:'F4')
+        :normalizePaperSize(activeTemplate?.page_settings?.size||request.letter_templates?.page_settings?.size),
       marginsMm:normalizePageMargins(activeTemplate?.page_settings?.margins_mm||request.letter_templates?.page_settings?.margins_mm),
       isDraft:!isRequestExpiryEligible(request),
       title:request.subject,
@@ -2069,7 +2411,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   }
   const openPreview=(request:LetterRequest)=>{setPreviewRequest(request);setModal({type:'preview'})}
   const printLetter=(request:LetterRequest)=>{
-    if(printing||pdfBusy)return
+    if(printing)return
     const documentMarkup=getRequestTemplate(request)
     if(!documentMarkup){notify('Konten template surat tidak tersedia untuk pratinjau.');return}
     setPrinting(true)
@@ -2110,7 +2452,6 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
         if(cancelled)return
         cleanup()
         setToast(`Gagal menyiapkan cetak: ${printError instanceof Error?printError.message:'Terjadi kesalahan yang tidak diketahui.'}`)
-        window.setTimeout(()=>setToast(''),3200)
       }
     }
     void prepareAndPrint()
@@ -2123,87 +2464,10 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   const handlePrintLetter=()=>{
     if(previewRequest)printLetter(previewRequest)
   }
-  const downloadLetterPdf=async(request:LetterRequest)=>{
-    if(pdfBusy)return
-    const documentMarkup=getRequestTemplate(request)
-    if(!documentMarkup){notify('Konten template surat tidak tersedia untuk dibuat menjadi PDF.');return}
-    setPdfBusy(true)
-    let renderHost:HTMLDivElement|null=null
-    try{
-      const [{default:html2canvas},{default:JsPDF}]=await Promise.all([import('html2canvas'),import('jspdf')])
-      const pageWidth=documentMarkup.paperSize==='F4'?215:210
-      const pageHeight=documentMarkup.paperSize==='F4'?330:297
-      const pageHtmlList=splitLetterHtmlAtPageBreaks(makeLetterDocumentHtml(documentMarkup.header,documentMarkup.html))
-      if(!pageHtmlList.length)throw new Error('Tidak ada halaman surat yang dapat dibuat menjadi PDF.')
-      renderHost=document.createElement('div')
-      renderHost.className=`letter-app letter-print-app${documentMarkup.paperSize==='F4'?' letter-print-app-f4':''}`
-      Object.assign(renderHost.style,{
-        position:'fixed',left:'-10000px',top:'0',width:`${pageWidth}mm`,zIndex:'-1',
-        pointerEvents:'none',background:'#fff',
-      })
-      document.body.appendChild(renderHost)
-      const pdf=new JsPDF({orientation:'portrait',unit:'mm',format:[pageWidth,pageHeight],compress:true})
-      for(const [pageIndex,pageHtml] of pageHtmlList.entries()){
-        const page=document.createElement('div')
-        page.className=`letter-paper letter-paper-preview letter-print-sheet${documentMarkup.paperSize==='F4'?' paper-f4':''}`
-        Object.assign(page.style,{
-          width:`${pageWidth}mm`,height:`${pageHeight}mm`,minHeight:`${pageHeight}mm`,
-          maxHeight:`${pageHeight}mm`,maxWidth:'none',margin:'0',
-          padding:`${documentMarkup.marginsMm.top}mm ${documentMarkup.marginsMm.right}mm ${documentMarkup.marginsMm.bottom}mm ${documentMarkup.marginsMm.left}mm`,
-          boxShadow:'none',overflow:'hidden',
-        })
-        if(documentMarkup.isDraft){
-          const watermark=document.createElement('span')
-          watermark.className='letter-watermark'
-          watermark.textContent='KONSEP / BELUM BERNOMOR'
-          page.appendChild(watermark)
-        }
-        const content=document.createElement('div')
-        content.className='letter-document-render letter-paper-preview letter-print-content'
-        content.innerHTML=pageHtml
-        page.appendChild(content)
-        renderHost.replaceChildren(page)
-        const images=Array.from(page.querySelectorAll('img'))
-        await Promise.all(images.map(async image=>{
-          const source=image.getAttribute('src')
-          if(!source){image.remove();return}
-          const resolvedUrl=new URL(source,window.location.href)
-          if(resolvedUrl.origin!==window.location.origin&&resolvedUrl.protocol!=='data:'&&resolvedUrl.protocol!=='blob:'){
-            image.crossOrigin='anonymous'
-            image.src=resolvedUrl.href
-          }
-          try{
-            await image.decode()
-          }catch{
-            throw new Error('Logo atau gambar surat gagal dimuat. Periksa URL dan izin akses gambar.')
-          }
-        }))
-        await document.fonts.ready
-        await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))
-        positionPrincipalTteCodes(content)
-        const canvas=await html2canvas(page,{
-          scale:2,useCORS:true,allowTaint:false,backgroundColor:'#ffffff',logging:false,
-          width:page.offsetWidth,height:page.offsetHeight,windowWidth:page.offsetWidth,
-          windowHeight:page.offsetHeight,scrollX:0,scrollY:0,
-        })
-        if(!canvas.width||!canvas.height)throw new Error('Lembar surat kosong dan tidak dapat dirender.')
-        if(pageIndex>0)pdf.addPage()
-        pdf.addImage(canvas.toDataURL('image/png'),'PNG',0,0,pageWidth,pageHeight,undefined,'FAST')
-      }
-      const issued=Array.isArray(request.letter_issued)?request.letter_issued[0]:request.letter_issued
-      const fileBase=`${documentMarkup.title}_${issued?.letter_number||request.request_code}`
-        .replace(/[^a-zA-Z0-9._-]+/g,'_')
-        .replace(/_+/g,'_')
-        .replace(/^[_.]+|[_.]+$/g,'')||'Surat'
-      pdf.save(`${fileBase}.pdf`)
-      const downloadTracked=await markRequestDownloaded(request)
-      notify(downloadTracked?'PDF surat berhasil diunduh.':'PDF berhasil diunduh, tetapi status unduhan gagal dicatat.')
-    }catch(pdfError){
-      notify(`PDF gagal dibuat: ${pdfError instanceof Error?pdfError.message:'Terjadi kesalahan yang tidak diketahui.'}`)
-    }finally{
-      renderHost?.remove()
-      setPdfBusy(false)
-    }
+  const saveLetterPdf=(request:LetterRequest)=>{
+    if(printing)return
+    notify('Pada dialog cetak, pilih "Simpan sebagai PDF" untuk membuat PDF berbasis teks.')
+    printLetter(request)
   }
   function editRequest(request:LetterRequest){
     if(role==='pemohon'||!['draft','revision'].includes(request.status)||request.requester_id!==session?.user.id)return
@@ -2376,7 +2640,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
     </header>
     <nav className="module-nav" aria-label="Navigasi Persuratan"><div className="module-nav-label"><span>MENU MODUL</span><small>{visibleNav.length} layanan</small></div><div className="module-nav-list">{visibleNav.map(({label,icon:Icon,key})=><button key={key} className={`module-nav-item ${page===key?'active':''}`} aria-current={page===key?'page':undefined} onClick={()=>setPage(key)}><Icon size={17}/><span>{label}</span></button>)}</div></nav>
     <main className="main-area">
-      <div className="section-heading"><div><span className="eyebrow">WORKSPACE · PERSURATAN DIGITAL</span><h2>{nav.find(n=>n.key===page)?.label||'Persuratan Digital'}</h2><p>{pageDescriptions[page]}</p></div><div className="heading-meta"><SchoolLetterheadPicker value={letterheadSlot} onChange={setLetterheadSlot}/><span className="module-status"><i/> Administrasi sekolah</span><span className="role-chip">{role?roleLabels[role]:person?.role||'Pengguna'}</span></div></div>
+      <div className="section-heading"><div><span className="eyebrow">WORKSPACE · PERSURATAN DIGITAL</span><h2>{nav.find(n=>n.key===page)?.label||'Persuratan Digital'}</h2><p>{pageDescriptions[page]}</p></div><div className="heading-meta"><span className="module-status"><i/> Administrasi sekolah</span><span className="role-chip">{role?roleLabels[role]:person?.role||'Pengguna'}</span></div></div>
       <section className="content" key={page}>
         {loading?<div className="loading-grid"><div/><div/><div/><div/></div>:!role?<div className="setup-layout">
           <div className="setup-intro">
@@ -2447,6 +2711,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
           </div>
           <aside className="panel request-live-preview">
             <div className="panel-head"><div><h3>Pratinjau surat</h3><p>Berubah langsung mengikuti isian.</p></div><span className="live-preview-badge"><i/> LIVE</span></div>
+            <div className="request-preview-letterhead-control"><SchoolLetterheadPicker value={letterheadSlot} onChange={setLetterheadSlot}/></div>
             {selectedTemplateRecord?<FitLetterPreview
               paperSize={normalizePaperSize(selectedTemplateRecord.page_settings?.size)}
               marginsMm={normalizePageMargins(selectedTemplateRecord.page_settings?.margins_mm)}
@@ -2514,6 +2779,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
                 </div>
                 <p className="disposition-instruction"><b>Instruksi:</b> {disposition.instruction}</p>
                 <p className="disposition-meta">Penerima: {assignedName}{disposition.due_date?` · Batas tindak lanjut: ${new Date(`${disposition.due_date}T00:00:00`).toLocaleDateString('id-ID')}`:''}</p>
+                <button type="button" className="secondary disposition-print-button" disabled={printing||!linkedLetter} onClick={()=>printDisposition(disposition)}><Printer size={16}/> Cetak Lembar Disposisi</button>
                 {canUpdate&&<div className="disposition-follow-up">
                   <label>Status disposisi
                     <select value={edit.status} disabled={busy} onChange={event=>setDispositionEdits(previous=>({...previous,[disposition.id]:{...edit,status:event.target.value as DispositionStatus}}))}>
@@ -2541,7 +2807,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
         <div className="template-studio-fields">
           <label>Nama format<input required value={form.name||''} onChange={event=>setForm(previous=>({...previous,name:event.target.value}))}/></label>
           <label>Deskripsi<input value={form.description||''} onChange={event=>setForm(previous=>({...previous,description:event.target.value}))}/></label>
-          <label>Kategori<select value={form.category_id||''} onChange={event=>setForm(previous=>({...previous,category_id:event.target.value}))}><option value="">Umum</option>{categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
+          <label>Kategori<select required={form.requires_number!=='false'} value={form.category_id||''} onChange={event=>setForm(previous=>({...previous,category_id:event.target.value}))}><option value="">{form.requires_number==='false'?'Umum':'Pilih kategori surat'}</option>{categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
           <label className="template-approval-toggle"><input type="checkbox" checked={form.requires_principal_approval==='true'} onChange={event=>setForm(previous=>({...previous,requires_principal_approval:String(event.target.checked)}))}/> Memerlukan persetujuan Kepala Sekolah</label>
           <label className="template-approval-toggle"><input type="checkbox" checked={form.requires_number!=='false'} onChange={event=>setForm(previous=>({...previous,requires_number:String(event.target.checked)}))}/> Memerlukan penerbitan nomor surat</label>
           <label className="template-approval-toggle"><input type="checkbox" checked={form.is_active!=='false'} onChange={event=>setForm(previous=>({...previous,is_active:String(event.target.checked)}))}/> Format aktif</label>
@@ -2594,7 +2860,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
         <div className="form-actions"><button type="button" className="secondary" onClick={()=>setModal(null)}>Batal</button><button type="submit" className="primary" disabled={busy||!canManageTemplates}>{busy?'Menyimpan...':'Simpan Format Surat'}</button></div>
       </form>
     </Modal>}
-    {modal?.type==='incoming'&&<Modal title="Catat surat masuk" close={()=>setModal(null)}><form className="modal-form" onSubmit={createIncoming}><label>Nomor surat<input required value={form.external_number||''} onChange={e=>setForm({...form,external_number:e.target.value})}/></label><label>Asal surat<input required value={form.sender||''} onChange={e=>setForm({...form,sender:e.target.value})}/></label><label>Perihal<input required value={form.subject||''} onChange={e=>setForm({...form,subject:e.target.value})}/></label><label>Tanggal surat<input type="date" value={form.letter_date||''} onChange={e=>setForm({...form,letter_date:e.target.value})}/></label><label>Ringkasan<textarea rows={3} value={form.summary||''} onChange={e=>setForm({...form,summary:e.target.value})}/></label><button className="primary" disabled={busy}>Simpan surat masuk</button></form></Modal>}
+    {modal?.type==='incoming'&&<Modal title="Catat surat masuk" close={()=>setModal(null)}><form className="modal-form" onSubmit={createIncoming}><label>Nomor surat<input required value={form.external_number||''} onChange={e=>setForm({...form,external_number:e.target.value})}/></label><label>Asal surat<input required value={form.sender||''} onChange={e=>setForm({...form,sender:e.target.value})}/></label><label>Perihal<input required value={form.subject||''} onChange={e=>setForm({...form,subject:e.target.value})}/></label><label>Tanggal surat<input type="date" value={form.letter_date||''} onChange={e=>setForm({...form,letter_date:e.target.value})}/></label><label>Sifat surat<select value={form.letter_nature||'Biasa'} onChange={e=>setForm({...form,letter_nature:e.target.value})}><option value="Biasa">Biasa</option><option value="Segera">Segera</option><option value="Sangat Segera">Sangat Segera</option><option value="Rahasia">Rahasia</option><option value="Sangat Rahasia">Sangat Rahasia</option></select></label><label>Ringkasan<textarea rows={3} value={form.summary||''} onChange={e=>setForm({...form,summary:e.target.value})}/></label><button className="primary" disabled={busy}>Simpan surat masuk</button></form></Modal>}
     {modal?.type==='disposition'&&<Modal title="Teruskan Disposisi" close={()=>setModal(null)}><form className="modal-form" onSubmit={createDisposition}>
       <label>Surat masuk<select required value={dispositionDraft.incoming_id} onChange={event=>setDispositionDraft(previous=>({...previous,incoming_id:event.target.value}))}><option value="">Pilih surat masuk</option>{incoming.map(item=><option key={item.id} value={item.id}>{item.external_number} · {item.subject}</option>)}</select></label>
       <label>Penerima disposisi<select required value={dispositionDraft.assigned_to} onChange={event=>setDispositionDraft(previous=>({...previous,assigned_to:event.target.value}))}><option value="">Pilih Staf Tata Usaha</option>{dispositionAssignees.map(item=><option key={item.user_id} value={item.user_id}>{item.full_name}</option>)}</select></label>
@@ -2656,7 +2922,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       </form>
     </Modal>}
     {modal?.type==='preview'&&previewRequest&&<Modal title="Pratinjau Surat" className="letter-preview-modal" close={()=>setModal(null)}>
-      {previewDocument?<><FitLetterPreview paperSize={previewDocument.paperSize} marginsMm={previewDocument.marginsMm} watermark={previewDocument.isDraft?'KONSEP / BELUM BERNOMOR':''} html={makeLetterDocumentHtml(previewDocument.header,previewDocument.html)} className="letter-modal-fit-preview"/><div className="letter-preview-actions"><button type="button" className="primary" disabled={printing||pdfBusy} onClick={handlePrintLetter}><Printer size={16}/>{printing?'Menyiapkan cetak...':'Cetak'}</button><button type="button" className="secondary" disabled={pdfBusy||printing} onClick={()=>void downloadLetterPdf(previewRequest)}><Download size={16}/>{pdfBusy?'Menyiapkan PDF...':'Simpan / Unduh PDF'}</button></div></>:<p role="alert">Konten template surat tidak tersedia.</p>}
+      {previewDocument?<><FitLetterPreview paperSize={previewDocument.paperSize} marginsMm={previewDocument.marginsMm} watermark={previewDocument.isDraft?'KONSEP / BELUM BERNOMOR':''} html={makeLetterDocumentHtml(previewDocument.header,previewDocument.html)} className="letter-modal-fit-preview"/><div className="letter-preview-actions"><button type="button" className="primary" disabled={printing} onClick={handlePrintLetter}><Printer size={16}/>{printing?'Menyiapkan cetak...':'Cetak'}</button><button type="button" className="secondary" disabled={printing} onClick={()=>saveLetterPdf(previewRequest)}><Printer size={16}/>{printing?'Menyiapkan PDF...':'Simpan sebagai PDF'}</button></div></>:<p role="alert">Konten template surat tidak tersedia.</p>}
     </Modal>}
     {modal?.type==='notifications'&&<Modal title="Notifikasi" close={()=>setModal(null)}><div className="notification-list">{notifications.length?notifications.map(notification=>{
       const relatedRequest=requests.find(request=>request.id===notification.letter_request_id)

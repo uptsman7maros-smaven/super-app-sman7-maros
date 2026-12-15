@@ -16,7 +16,7 @@ function moduleKeyFor(routeKey: string) {
 export function createModuleRegistry(routeNames: readonly string[]): AppModuleRegistryEntry[] {
   return [...new Set(routeNames.map(name => name.trim()).filter(name => name && name !== "Dashboard"))]
     .map(route_key => ({
-      module_key: moduleKeyFor(route_key),
+      module_key: route_key === "Pengumuman Kelulusan" ? "kelulusan" : moduleKeyFor(route_key),
       label: route_key,
       route_key,
     }));

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useAutoDismissMessage } from "../../../hooks/useAutoDismissMessage";
 import {
   createHomeVisitCollaboration,
   createHomeroomFollowup,
@@ -133,6 +134,7 @@ export default function TeacherBkWorkspace({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useAutoDismissMessage(notice, setNotice);
   const [studentId, setStudentId] = useState("");
   const [referralCategory, setReferralCategory] = useState(CATEGORIES[0]);
   const [referralPriority, setReferralPriority] = useState("Sedang");

@@ -12,12 +12,12 @@ export const subjectSuggestions = [
   "Geografi",
   "Sejarah",
   "Sejarah Tingkat Lanjut",
-  "PPKn",
-  "PAI",
-  "PJOK",
-  "Seni Budaya",
+  "Pendidikan Pancasila",
+  "Pendidikan Agama Islam dan Budi Pekerti",
+  "Pendidikan Jasmani, Olahraga dan Kesehatan",
+  "Seni dan Budaya",
   "Informatika",
-  "Prakarya",
+  "Prakarya dan Kewirausahaan",
   "Bahasa Daerah",
 ];
 
@@ -26,4 +26,18 @@ export function normalizeSubjectName(subject: string) {
   return trimmedSubject.toLocaleLowerCase("id-ID") === "pendidikan agama islam"
     ? "PAI"
     : trimmedSubject;
+}
+
+const teacherAssignmentSubjectNames: Record<string, string> = {
+  prakarya: "Prakarya dan Kewirausahaan",
+  pai: "Pendidikan Agama Islam dan Budi Pekerti",
+  "pendidikan agama islam": "Pendidikan Agama Islam dan Budi Pekerti",
+  ppkn: "Pendidikan Pancasila",
+  "seni budaya": "Seni dan Budaya",
+  pjok: "Pendidikan Jasmani, Olahraga dan Kesehatan",
+};
+
+export function normalizeTeacherAssignmentSubject(subject: string) {
+  const trimmedSubject = subject.trim();
+  return teacherAssignmentSubjectNames[trimmedSubject.toLocaleLowerCase("id-ID")] ?? trimmedSubject;
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { useAutoDismissMessage } from "./hooks/useAutoDismissMessage";
 import * as XLSX from "xlsx";
 import "./KesiswaanBK.css";
 import AttendanceAlertsPanel from "./features/kesiswaan-bk/components/AttendanceAlertsPanel";
@@ -49,6 +50,24 @@ import type {
   ViewMode,
 } from "./features/kesiswaan-bk/types";
 import type { SchoolUser } from "./context/school-context";
+
+type PrintOrientation = "portrait" | "landscape";
+
+function printWithOrientation(orientation: PrintOrientation) {
+  document.getElementById("kb-print-page-style")?.remove();
+  const style = document.createElement("style");
+  style.id = "kb-print-page-style";
+  style.media = "print";
+  style.textContent = `@page { size: A4 ${orientation}; margin: 12mm; }`;
+  document.head.append(style);
+
+  const cleanup = () => {
+    style.remove();
+    window.removeEventListener("afterprint", cleanup);
+  };
+  window.addEventListener("afterprint", cleanup, { once: true });
+  window.print();
+}
 
 const EMPTY_FILTERS: QueryFilters = {
   search: "",
@@ -109,6 +128,7 @@ export default function KesiswaanBK({
   const [academicYears, setAcademicYears] = useState<AcademicYearOption[]>([]);
   const [classes, setClasses] = useState<ClassOption[]>([]);
   const [letterheadSlot, setLetterheadSlot] = useState<LetterheadSlot>("1");
+  const [printOrientation, setPrintOrientation] = useState<PrintOrientation>("portrait");
   const [schoolHeader, setSchoolHeader] = useState<SchoolHeader>({
     school_name: "SMAN 7 Maros",
     npsn: "",
@@ -155,6 +175,7 @@ export default function KesiswaanBK({
   const [error, setError] = useState("");
   const [masterDataError, setMasterDataError] = useState("");
   const [notice, setNotice] = useState("");
+  useAutoDismissMessage(notice, setNotice);
   const rowsRequestId = useRef(0);
 
   const moduleSections = SECTION_CONFIGS.filter(section => isCounselingModule
@@ -165,7 +186,7 @@ export default function KesiswaanBK({
   const isSensitive = config.private === true;
   const isStudentCounseling = isCounselingModule && role === "siswa";
   const canSeePrivateNotes = role === "super_admin" || role === "guru_bk";
-  const canManageAssignments = role === "super_admin" || role === "operator" || role === "guru_bk";
+  const canManageAssignments = role === "super_admin" || role === "operator";
   const workflowTabs: CounselingWorkspaceTab[] = !isCounselingModule
     ? []
     : role === "siswa"
@@ -763,6 +784,7 @@ export default function KesiswaanBK({
           classes={classes}
           academicYears={academicYears}
           schoolHeader={schoolHeader}
+          onPrint={() => printWithOrientation(printOrientation)}
           initialRplTopic={rplPrefillTopic}
           consultationStudentId={consultationStudentId}
           consultationPrefillTopic={consultationPrefillTopic}
@@ -796,6 +818,21 @@ export default function KesiswaanBK({
         {isSensitive && <div className="kb-privacy">🔐 Agenda BK memuat informasi privat. Catatan rahasia hanya terlihat bagi Guru BK pengasuh dan Super Admin.</div>}
         {role !== "siswa" && <div className="kb-document-output-options">
           <SchoolLetterheadPicker value={letterheadSlot} onChange={setLetterheadSlot} />
+          <label className="kb-print-orientation">Orientasi cetak
+            <select
+              value={printOrientation}
+              onChange={event => setPrintOrientation(event.target.value as PrintOrientation)}
+            >
+              <option value="portrait">Portrait</option>
+              <option value="landscape">Landscape</option>
+            </select>
+          </label>
+          {config.key === "Catatan BK" && (
+            <div className="kb-custom-letterhead-slot" aria-label="Slot Kop Khusus Catatan BK">
+              <strong>Kop Khusus Catatan BK</strong>
+              <span>Slot terpisah untuk konfigurasi kop BK.</span>
+            </div>
+          )}
         </div>}
         {isSensitive && !canSeePrivateNotes ? (
           <section className="kb-panel">
@@ -840,7 +877,7 @@ export default function KesiswaanBK({
             onOpenProfile={student => setSelectedStudentId(student.id)}
             onExport={() => void exportCsv()}
             onExportExcel={() => void exportExcel()}
-            onPrint={() => window.print()}
+            onPrint={() => printWithOrientation(printOrientation)}
             schoolHeader={printSchoolHeader}
           />
         </>}

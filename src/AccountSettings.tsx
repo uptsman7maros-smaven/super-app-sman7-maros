@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { BellRing, BookOpen, KeyRound, UserRound } from "lucide-react";
 import type { SchoolUser } from "./context/school-context";
 import { supabase } from "./lib/supabase";
+import {
+  getNonAdminPasswordChangeEnabled,
+  subscribeToNonAdminPasswordChangeSetting,
+} from "./services/passwordChangeSettings";
 import "./AccountSettings.css";
 
 type AccountSettingsProps = {
@@ -38,6 +42,46 @@ export default function AccountSettings({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState("");
+  const [passwordChangeEnabled, setPasswordChangeEnabled] = useState<boolean | null>(null);
+  const [passwordSettingsLoading, setPasswordSettingsLoading] = useState(true);
+  const [passwordSettingsError, setPasswordSettingsError] = useState("");
+  const isAdministrator = currentUser.role === "super_admin";
+
+  useEffect(() => {
+    if (isAdministrator) return;
+
+    let active = true;
+    const channel = subscribeToNonAdminPasswordChangeSetting(
+      (enabled) => {
+        if (!active) return;
+        setPasswordChangeEnabled(enabled);
+        setPasswordSettingsError("");
+      },
+      (error) => {
+        if (active) setPasswordSettingsError(`Sinkronisasi pengaturan kata sandi gagal: ${error.message}`);
+      },
+    );
+
+    void getNonAdminPasswordChangeEnabled()
+      .then((enabled) => {
+        if (active) setPasswordChangeEnabled(enabled);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setPasswordSettingsError(error instanceof Error
+            ? error.message
+            : "Pengaturan Ubah Kata Sandi gagal dimuat.");
+        }
+      })
+      .finally(() => {
+        if (active) setPasswordSettingsLoading(false);
+      });
+
+    return () => {
+      active = false;
+      void supabase.removeChannel(channel);
+    };
+  }, [currentUser.id, isAdministrator]);
 
   useEffect(() => {
     if (!currentUser.teacher_id) return;
@@ -88,6 +132,10 @@ export default function AccountSettings({
   const updatePassword = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setPasswordMessage("");
+    if (!isAdministrator && passwordChangeEnabled !== true) {
+      setPasswordMessage("Fitur Ubah Kata Sandi sedang dinonaktifkan oleh Administrator.");
+      return;
+    }
     if (newPassword.length < 12) {
       setPasswordMessage("Kata sandi harus memiliki minimal 12 karakter.");
       return;
@@ -169,34 +217,47 @@ export default function AccountSettings({
             <span><KeyRound size={18} /></span>
             <div><h2>Ubah Kata Sandi</h2><p>Gunakan minimal 12 karakter dan jangan gunakan sandi akun lain.</p></div>
           </div>
-          <form className="account-password-form" onSubmit={(event) => void updatePassword(event)}>
-            <label>
-              Kata sandi baru
-              <input
-                type="password"
-                autoComplete="new-password"
-                minLength={12}
-                value={newPassword}
-                onChange={(event) => setNewPassword(event.target.value)}
-                required
-              />
-            </label>
-            <label>
-              Konfirmasi kata sandi baru
-              <input
-                type="password"
-                autoComplete="new-password"
-                minLength={12}
-                value={confirmPassword}
-                onChange={(event) => setConfirmPassword(event.target.value)}
-                required
-              />
-            </label>
-            <button type="submit" disabled={passwordBusy}>
-              {passwordBusy ? "Menyimpan..." : "Simpan kata sandi"}
-            </button>
-            {passwordMessage && <p role="status">{passwordMessage}</p>}
-          </form>
+          {isAdministrator || passwordChangeEnabled === true ? (
+            <form className="account-password-form" onSubmit={(event) => void updatePassword(event)}>
+              <label>
+                Kata sandi baru
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                  required
+                />
+              </label>
+              <label>
+                Konfirmasi kata sandi baru
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  required
+                />
+              </label>
+              <button type="submit" disabled={passwordBusy}>
+                {passwordBusy ? "Menyimpan..." : "Simpan kata sandi"}
+              </button>
+              {passwordMessage && <p role="status">{passwordMessage}</p>}
+            </form>
+          ) : passwordSettingsLoading ? (
+            <p className="account-settings-note" role="status">Memeriksa pengaturan kata sandi…</p>
+          ) : passwordChangeEnabled === false ? (
+            <p className="account-settings-note">Fitur Ubah Kata Sandi sedang dinonaktifkan oleh Administrator.</p>
+          ) : (
+            <p className="account-settings-error" role="alert">
+              {passwordSettingsError || "Pengaturan Ubah Kata Sandi belum dapat dipastikan."}
+            </p>
+          )}
+          {passwordSettingsError && passwordChangeEnabled !== null && (
+            <p className="account-settings-error" role="status">{passwordSettingsError}</p>
+          )}
         </section>
 
         <section className="account-settings-card account-preferences-card">

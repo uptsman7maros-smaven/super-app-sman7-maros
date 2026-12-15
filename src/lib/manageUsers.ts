@@ -31,6 +31,8 @@ export type MasterAccountDeletionResult = {
   error?: string;
 };
 
+export type GraduationCleanupResult = MasterAccountDeletionResult;
+
 type StudentSyncResult = {
   id: string;
   synced: boolean;
@@ -205,9 +207,12 @@ export async function getManagedUsers(): Promise<ManagedUser[]> {
       throw new Error("Data pengguna pada respons daftar tidak valid.");
     }
     const row = user as Record<string, unknown>;
+    const username = row.username == null && row.role === "pending"
+      ? ""
+      : row.username;
     if (
       typeof row.id !== "string" ||
-      typeof row.username !== "string" ||
+      typeof username !== "string" ||
       typeof row.full_name !== "string" ||
       typeof row.role !== "string" ||
       typeof row.status !== "string" ||
@@ -217,7 +222,7 @@ export async function getManagedUsers(): Promise<ManagedUser[]> {
     }
     return {
       id: row.id,
-      username: row.username,
+      username,
       full_name: row.full_name,
       role: row.role,
       status: row.status,
@@ -254,6 +259,40 @@ export async function deleteMasterRecords(
       typeof row.accountDeleted !== "boolean"
     ) {
       throw new Error("Hasil penghapusan data induk tidak lengkap.");
+    }
+    return {
+      id: row.id,
+      deleted: row.deleted,
+      masterRecordDeleted: row.masterRecordDeleted,
+      accountDeleted: row.accountDeleted,
+      ...(typeof row.accountFound === "boolean" ? { accountFound: row.accountFound } : {}),
+      ...(typeof row.error === "string" ? { error: row.error } : {}),
+    };
+  });
+}
+
+export async function cleanupGraduatedStudents(
+  campaignId: string,
+): Promise<GraduationCleanupResult[]> {
+  const data = await invokeManageUsersAction("cleanup-graduates", {
+    campaign_id: campaignId,
+  });
+  if (!Array.isArray(data.results)) {
+    throw new Error("Respons pembersihan lulusan tidak valid.");
+  }
+
+  return data.results.map((result: unknown) => {
+    if (!result || typeof result !== "object") {
+      throw new Error("Hasil pembersihan lulusan tidak valid.");
+    }
+    const row = result as Record<string, unknown>;
+    if (
+      typeof row.id !== "string" ||
+      typeof row.deleted !== "boolean" ||
+      typeof row.masterRecordDeleted !== "boolean" ||
+      typeof row.accountDeleted !== "boolean"
+    ) {
+      throw new Error("Hasil pembersihan lulusan tidak lengkap.");
     }
     return {
       id: row.id,

@@ -9,11 +9,12 @@ import {
   type ManagedUser,
 } from "./lib/manageUsers";
 import { logAppActivity } from "./services/activityLogService";
-import { normalizeSubjectName, subjectSuggestions } from "./services/subjectCatalog";
+import { normalizeTeacherAssignmentSubject, subjectSuggestions } from "./services/subjectCatalog";
 import DataIndukSekolahPanel from "./DataIndukSekolahPanel";
 import "./DataInduk.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { useAutoDismissMessage } from "./hooks/useAutoDismissMessage";
 import { createPortal } from "react-dom";
 import * as XLSX from "xlsx";
 import {
@@ -42,6 +43,7 @@ type ImportStudentRow = {
   nisn: string;
   full_name: string;
   class_name: string;
+  birth_place: string;
   birth_date: string;
   gender: string;
   errors: string[];
@@ -61,9 +63,12 @@ type ImportTeacherRow = {
 type Student = {
   id: string;
   profile_id: string | null;
+  profile?: { id: string } | null;
+  nis: string | null;
   nisn: string;
   full_name: string;
   class_id: string | null;
+  birth_place: string | null;
   birth_date: string | null;
   gender: string | null;
   status: string;
@@ -304,9 +309,11 @@ function DataIndukSelect({
 }
 
 type StudentForm = {
+  nis: string;
   nisn: string;
   full_name: string;
   class_id: string;
+  birth_place: string;
   birth_date: string;
   gender: string;
   status: "Active" | "Inactive" | "Graduated";
@@ -325,9 +332,11 @@ type TeacherForm = {
 };
 
 const emptyStudentForm: StudentForm = {
+  nis: "",
   nisn: "",
   full_name: "",
   class_id: "",
+  birth_place: "",
   birth_date: "",
   gender: "",
   status: "Active",
@@ -351,7 +360,7 @@ const teacherPositionOptions = [
   "Kepala Sekolah",
   "Kepala Tata Usaha",
   "Staff Tata Usaha",
-  "Bendahara Pengeluaran",
+  "Bendahara",
   "Operator Sekolah",
   "Tendik Lainnya",
 ];
@@ -387,7 +396,7 @@ const staffPositionOptions = [
   "Kepala Sekolah",
   "Kepala Tata Usaha",
   "Staff Tata Usaha",
-  "Bendahara Pengeluaran",
+  "Bendahara",
   "Operator Sekolah",
   "Tendik Lainnya",
 ];
@@ -398,7 +407,11 @@ function teacherStaffCategory(teacher: Teacher) {
 }
 
 function teacherPrimaryRole(teacher: Teacher) {
-  if (teacher.primary_role) return teacher.primary_role;
+  if (teacher.primary_role) {
+    return teacher.primary_role === "Bendahara Pengeluaran"
+      ? "Bendahara"
+      : teacher.primary_role;
+  }
   if (teacher.employment_status === "Guru BK / Konselor") return "Guru BK";
   if (teacher.employment_status && teacherAdditionalRoleOptions.includes(teacher.employment_status)) {
     return "Guru Mata Pelajaran";
@@ -641,6 +654,10 @@ const auditLoadedVersionRef = useRef(-1);
 
 const [masterError, setMasterError] = useState("");
 const [masterNotice, setMasterNotice] = useState("");
+useAutoDismissMessage(studentNotice, setStudentNotice);
+useAutoDismissMessage(importNotice, setImportNotice);
+useAutoDismissMessage(teacherImportNotice, setTeacherImportNotice);
+useAutoDismissMessage(masterNotice, setMasterNotice);
 
 const logMasterChange = async (action: string, details: string) => {
   try {
@@ -660,9 +677,12 @@ const fetchStudentRows = useCallback(async (signal?: AbortSignal): Promise<Stude
       .select(`
         id,
         profile_id,
+        profile:profiles!students_profile_id_fkey(id),
+        nis,
         nisn,
         full_name,
         class_id,
+        birth_place,
         birth_date,
         gender,
         status,
@@ -724,7 +744,9 @@ useEffect(() => {
 }, [activeMenu, fetchStudentRows, studentReloadVersion]);
 
 const getStudentAccountStatus = (student: Student) => {
-  return student.profile_id ? "Sudah Ada Akun" : "Belum Ada Akun";
+  return student.profile?.id || student.profile_id
+    ? "Sudah Ada Akun"
+    : "Belum Ada Akun";
 };
 
 const studentClassName = (student: Student) =>
@@ -733,6 +755,7 @@ const studentClassName = (student: Student) =>
 const filteredStudents = students.filter((student) => {
   const keyword = search.trim().toLowerCase();
   const matchesSearch =
+    (student.nis ?? "").toLowerCase().includes(keyword) ||
     student.nisn.toLowerCase().includes(keyword) ||
     student.full_name.toLowerCase().includes(keyword) ||
     studentClassName(student).toLowerCase().includes(keyword);
@@ -760,7 +783,7 @@ const createStudentAccount = async (student: Student) => {
     setMasterNotice("Akun hanya dapat dibuat untuk siswa berstatus Active.");
     return;
   }
-  if (!window.confirm(`Buat akun untuk ${fullName}? Username dan password awal adalah NISN.`)) {
+  if (!window.confirm(`Buat atau tautkan akun untuk ${fullName}? Username dan password awal akun baru adalah NISN.`)) {
     return;
   }
 
@@ -769,48 +792,59 @@ const createStudentAccount = async (student: Student) => {
   setStudentAccountError("");
   try {
     const currentUsers = await getManagedUsers();
-    const existing = currentUsers.some((user) =>
+    const existingUser = currentUsers.find((user) =>
       normalizeAccountUsername(user.username) === nisn.toLowerCase()
     );
-    if (existing) {
+    if (existingUser && existingUser.role !== "siswa") {
       setStudentAccounts(currentUsers);
-      setMasterNotice("NISN ini sudah digunakan oleh akun terdaftar; akun baru tidak dibuat.");
+      setMasterNotice("NISN ini sudah digunakan akun dengan peran lain; akun tidak ditautkan.");
       return;
     }
 
-    const createdUser = await createManagedUser({
+    const account = existingUser ?? await createManagedUser({
       username: nisn,
       full_name: fullName,
       role: "siswa",
       password: nisn,
     });
-    const { error: linkError } = await supabase
+    const { data: linkedStudent, error: linkError } = await supabase
       .from("students")
-      .update({ profile_id: createdUser.id })
-      .eq("id", student.id);
-    const missingProfileId = linkError?.code === "42703"
-      || (linkError?.code === "PGRST204" && linkError.message.includes("profile_id"));
-    const linkWarning = linkError && !missingProfileId
-      ? ` Akun dibuat, tetapi tautan Data Induk gagal: ${linkError.message}`
-      : "";
+      .update({ profile_id: account.id })
+      .eq("id", student.id)
+      .select("profile_id")
+      .single();
+    if (linkError) {
+      setStudentAccounts(currentUsers.some((user) => user.id === account.id)
+        ? currentUsers
+        : [...currentUsers, { ...account, created_at: new Date().toISOString() }]);
+      setMasterNotice(
+        `Akun ${existingUser ? "sudah ada" : "berhasil dibuat"}, tetapi tautan Data Induk gagal disimpan: ${linkError.message}. Coba tautkan kembali.`,
+      );
+      return;
+    }
+    if (linkedStudent.profile_id !== account.id) {
+      throw new Error("Tautan akun tidak cocok dengan profil yang disimpan di Data Induk.");
+    }
 
-    setStudentAccounts((users) => [
-      ...(users ?? currentUsers),
-      { ...createdUser, created_at: new Date().toISOString() },
-    ]);
+    setStudentAccounts((users) => {
+      const current = users ?? currentUsers;
+      return current.some((user) => user.id === account.id)
+        ? current
+        : [...current, {
+          ...account,
+          created_at: new Date().toISOString(),
+        }];
+    });
     setStudents((current) => current.map((item) => item.id === student.id
-      ? { ...item, profile_id: createdUser.id }
+      ? { ...item, profile_id: account.id, profile: { id: account.id } }
       : item));
     const auditWarning = await logMasterChange(
-      "Akun siswa dibuat dari Data Induk",
+      existingUser ? "Akun siswa ditautkan dari Data Induk" : "Akun siswa dibuat dari Data Induk",
       `${fullName} · NISN ${nisn}`,
     );
     setMasterNotice(
-      `Akun berhasil dibuat. Username dan password awal adalah NISN.${linkWarning}${auditWarning ? ` ${auditWarning}` : ""}`,
+      `${existingUser ? "Akun yang sudah ada berhasil ditautkan." : "Akun berhasil dibuat dan ditautkan. Username dan password awal adalah NISN."}${auditWarning ? ` ${auditWarning}` : ""}`,
     );
-    if (missingProfileId) {
-      setMasterNotice("Akun berhasil dibuat; kolom tautan profil tidak tersedia pada skema Data Induk.");
-    }
   } catch (error) {
     setStudentAccountError(
       `Akun siswa gagal dibuat: ${formatSupabaseError(error)}`,
@@ -941,9 +975,11 @@ const handleSaveStudent = async (event: FormEvent<HTMLFormElement>) => {
 
   try {
     const payload = {
+      nis: studentForm.nis.trim() || null,
       nisn,
       full_name,
       class_id: studentForm.class_id || null,
+      birth_place: studentForm.birth_place.trim() || null,
       birth_date: studentForm.birth_date || null,
       gender: studentForm.gender || null,
       status: studentForm.status,
@@ -976,6 +1012,7 @@ const handleSaveStudent = async (event: FormEvent<HTMLFormElement>) => {
     const savedStudent: Student = {
       id: savedStudentId,
       profile_id: editingStudent?.profile_id ?? null,
+      profile: editingStudent?.profile ?? null,
       ...payload,
       class: payload.class_id
         ? { name: currentClass?.name ?? (editingStudent?.class_id === payload.class_id ? editingStudent.class?.name ?? "" : "") }
@@ -1110,7 +1147,7 @@ useEffect(() => {
         } else {
           const uniqueAssignments = new Map<string, TeacherAssignmentSummary>();
           for (const assignment of (assignmentResult.data ?? []) as TeacherAssignmentSummary[]) {
-            const subject = normalizeSubjectName(assignment.subject);
+            const subject = normalizeTeacherAssignmentSubject(assignment.subject);
             const key = JSON.stringify([
               assignment.teacher_id,
               assignment.class_id,
@@ -1513,7 +1550,7 @@ useEffect(() => {
     }
 
     let subjectAssignments = teacherForm.subject_assignments;
-    const pendingSubject = normalizeSubjectName(teacherFormAssignmentSubject);
+    const pendingSubject = normalizeTeacherAssignmentSubject(teacherFormAssignmentSubject);
     if (pendingSubject || teacherFormAssignmentClassIds.length) {
       if (!pendingSubject || !teacherFormAssignmentClassIds.length) {
         setTeacherFormError("Lengkapi mata pelajaran dan centang minimal satu kelas, atau tekan Tambah sebelum menyimpan.");
@@ -2314,6 +2351,7 @@ useEffect(() => {
         getValue("nama", "namalengkap", "fullname")
       ).trim();
       const class_name = normalizeClassName(String(getValue("kelas", "class")));
+      const birth_place = String(getValue("tempatlahir", "placeofbirth", "birthplace")).trim();
       const rawBirthDate = getValue(
         "tanggallahir",
         "birthdate",
@@ -2399,6 +2437,7 @@ useEffect(() => {
         nisn,
         full_name,
         class_name,
+        birth_place,
         birth_date,
         gender,
         errors,
@@ -2474,6 +2513,7 @@ const handleDownloadImportReport = () => {
     "Nama Lengkap": row.full_name,
     Kelas: row.class_name,
     "Tanggal Lahir": row.birth_date,
+    "Tempat Lahir": row.birth_place,
     "Jenis Kelamin": row.gender,
     Status: row.errors.length ? "Perlu diperbaiki" : "Valid",
     Kesalahan: row.errors.join("; "),
@@ -2497,12 +2537,13 @@ const handleDownloadStudentTemplate = () => {
     "Nama",
     "Kelas",
     "Tanggal Lahir",
+    "Tempat Lahir",
     "Jenis Kelamin",
   ];
 
   const exampleRows = [
-    ["0012345678", "Contoh Nama Siswa", "X E1", "15/05/2009", "L"],
-    ["0098765432", "Contoh Nama Siswi", "XI F1", "21/08/2009", "P"],
+    ["0012345678", "Contoh Nama Siswa", "X E1", "15/05/2009", "Maros", "L"],
+    ["0098765432", "Contoh Nama Siswi", "XI F1", "21/08/2009", "Mallawa", "P"],
   ];
 
   const worksheet = XLSX.utils.aoa_to_sheet([
@@ -2521,6 +2562,7 @@ const handleDownloadStudentTemplate = () => {
     { wch: 16 },
     { wch: 18 },
     { wch: 18 },
+    { wch: 18 },
   ];
 
   // Beri petunjuk pengisian di lembar terpisah.
@@ -2531,9 +2573,10 @@ const handleDownloadStudentTemplate = () => {
     ["3. Nama wajib diisi."],
     ["4. Kelas harus sama dengan nama kelas yang terdaftar di aplikasi."],
     ["5. Tanggal lahir gunakan format DD/MM/YYYY, contoh 15/05/2009."],
-    ["6. Jenis Kelamin hanya menggunakan L atau P."],
-    ["7. Hapus baris contoh sebelum mengunggah data sebenarnya."],
-    ["8. Jangan mengubah nama kolom pada baris pertama lembar Data Siswa."],
+    ["6. Tempat lahir boleh dikosongkan."],
+    ["7. Jenis Kelamin hanya menggunakan L atau P."],
+    ["8. Hapus baris contoh sebelum mengunggah data sebenarnya."],
+    ["9. Jangan mengubah nama kolom pada baris pertama lembar Data Siswa."],
   ]);
 
   instructions["!cols"] = [{ wch: 100 }];
@@ -2564,7 +2607,7 @@ const handleDownloadTeacherTemplate = () => {
     ["NIP / Identitas", "Nama Lengkap", "Status Kepegawaian", "Jabatan Utama", "Tugas Tambahan", "Wali Kelas"],
     ["000000000000000001", "Contoh Nama Guru", "Guru", "Guru Mata Pelajaran", "Wakasek Kurikulum", "X E1"],
     ["000000000000000002", "Contoh Nama Konselor", "Guru", "Guru BK", "", ""],
-    ["000000000000000003", "Contoh Tenaga Kependidikan", "Tenaga Kependidikan", "Bendahara Pengeluaran", "", ""],
+    ["000000000000000003", "Contoh Tenaga Kependidikan", "Tenaga Kependidikan", "Bendahara", "", ""],
   ]);
   for (let row = 1; row <= 3; row += 1) {
     const cell = worksheet[`A${row + 1}`];
@@ -2879,6 +2922,7 @@ const handleImportStudents = async () => {
       nisn: row.nisn,
       full_name: row.full_name,
       class_id: classId,
+      birth_place: row.birth_place || null,
       birth_date: row.birth_date || null,
       gender: row.gender || null,
       status: "Active",
@@ -3886,6 +3930,25 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
         required
       />
 
+      <label className="di-form-label" htmlFor="student-birth-place">Tempat Lahir</label>
+      <input
+        id="student-birth-place"
+        className="di-search"
+        value={studentForm.birth_place}
+        onChange={(e) => setStudentForm({ ...studentForm, birth_place: e.target.value })}
+        maxLength={120}
+      />
+
+      <label className="di-form-label" htmlFor="student-nis">NIS</label>
+      <input
+        id="student-nis"
+        className="di-search"
+        value={studentForm.nis}
+        onChange={(e) =>
+          setStudentForm({ ...studentForm, nis: e.target.value })
+        }
+      />
+
       <label className="di-form-label" htmlFor="student-full-name">Nama Lengkap *</label>
       <input
         id="student-full-name"
@@ -4175,7 +4238,7 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                       type="button"
                       className="di-button"
                       onClick={() => {
-                        const subject = normalizeSubjectName(teacherFormAssignmentSubject);
+                        const subject = normalizeTeacherAssignmentSubject(teacherFormAssignmentSubject);
                         if (!subject || !teacherFormAssignmentClassIds.length) {
                           setTeacherFormError("Mata pelajaran dan minimal satu kelas wajib dipilih.");
                           return;
@@ -5456,6 +5519,7 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                       <>
                         {canDeletePeopleData && <th scope="col">Pilih</th>}
                         <th>NISN</th>
+                        <th>NIS</th>
                         <th>Nama Siswa</th>
                         <th>Kelas</th>
                         <th>Tanggal Lahir</th>
@@ -5490,7 +5554,7 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                   {activeMenu === "siswa" ? (
                     loadingStudents && students.length === 0 ? (
                       <tr>
-                        <td colSpan={userRole === "super_admin" ? 9 : canDeletePeopleData ? 8 : 7}>
+                        <td colSpan={userRole === "super_admin" ? 10 : canDeletePeopleData ? 9 : 8}>
                           <div className="di-empty">
                             Memuat data siswa dari Supabase...
                           </div>
@@ -5498,7 +5562,7 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                       </tr>
                     ) : studentError && students.length === 0 ? (
                       <tr>
-                        <td colSpan={userRole === "super_admin" ? 9 : canDeletePeopleData ? 8 : 7}>
+                        <td colSpan={userRole === "super_admin" ? 10 : canDeletePeopleData ? 9 : 8}>
                           <div className="di-empty">
                             <strong>Data siswa gagal dimuat</strong>
                             <p>{studentError}</p>
@@ -5517,7 +5581,7 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                       </tr>
                     ) : filteredStudents.length === 0 ? (
                       <tr>
-                        <td colSpan={userRole === "super_admin" ? 9 : canDeletePeopleData ? 8 : 7}>
+                        <td colSpan={userRole === "super_admin" ? 10 : canDeletePeopleData ? 9 : 8}>
                           <div className="di-empty">
                             <div className="di-empty-icon">
                               <GraduationCap size={24} />
@@ -5546,6 +5610,7 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                             </td>
                           )}
                           <td>{student.nisn}</td>
+                          <td>{student.nis || "—"}</td>
                           <td title={student.profile_id ? "Akun siswa terhubung ke Data Induk" : "Akun siswa belum tertaut"}>
                             {student.full_name}
                           </td>
@@ -5570,7 +5635,7 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                                       disabled={creatingStudentAccountId !== null}
                                     >
                                       <UserRoundPlus size={14} />
-                                      {creatingStudentAccountId === student.id ? "Membuat..." : "Generate Akun"}
+                                      {creatingStudentAccountId === student.id ? "Memproses..." : "Buat / Tautkan Akun"}
                                     </button>
                                   </div>
                                 )}
@@ -5586,9 +5651,11 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
       setEditingStudent(student);
       setStudentForm({
         nisn: student.nisn ?? "",
+        nis: student.nis ?? "",
         full_name: student.full_name ?? "",
         class_id: student.class_id ?? "",
         birth_date: student.birth_date ?? "",
+        birth_place: student.birth_place ?? "",
         gender: student.gender ?? "",
         parent_phone: student.parent_phone ?? "",
         status: student.status === "Inactive" || student.status === "Graduated"

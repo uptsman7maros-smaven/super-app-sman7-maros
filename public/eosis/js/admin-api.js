@@ -19,12 +19,15 @@ const adminRpcNames = new Set([
   'delete_class_v3',
   'import_students',
   'eosis_sync_voters_from_datainduk',
+  'eosis_update_voter_v3',
   'eosis_is_super_admin',
   'eosis_get_kpu_students',
   'eosis_set_kpu_member',
   'eosis_current_student',
   'get_candidates',
-  'eosis_cast_vote'
+  'eosis_cast_vote',
+  'eosis_update_voter_v3',
+  'get_public_eosis_live_count'
 ]);
 
 let rpcRequestNumber = 0;
@@ -91,6 +94,7 @@ export const adminApi = {
   classes: () => call('get_classes_v3'),
   voters: () => call('get_voter_registry_v3'),
   votersPage: page => call('get_voter_registry_page_v3', { p_page: page, p_page_size: 100 }),
+  editVoter: args => call('eosis_update_voter_v3', args),
   sync: () => call('get_system_sync_status_v3'),
   setVoting: active => call('set_voting_status', { p_aktif: active }),
   reset: () => call('reset_voting_results'),

@@ -7,6 +7,7 @@ let classes = [];
 let voterPage = 1;
 let voterPageCount = 0;
 let voterTotal = 0;
+let currentVoterRows = [];
 let refreshVoterSummary = async () => {};
 
 function excelDateToISO(value) {
@@ -69,6 +70,12 @@ export function initVoterModule(onVotersUpdated = async () => {}) {
     const button = event.target.closest('[data-voter-page]');
     if (!button || button.disabled) return;
     loadVoters(Number(button.dataset.voterPage));
+  });
+  document.getElementById('voterRegistry').addEventListener('click', event => {
+    const button = event.target.closest('[data-voter-edit]');
+    if (!button) return;
+    const row = currentVoterRows.find(item => String(item.id) === button.dataset.voterEdit);
+    if (row) void editVoter(row);
   });
 
   document.getElementById('classForm').onsubmit = async e => {
@@ -213,16 +220,17 @@ export async function loadVoters(page = 1) {
     voterPage = Number(result.page);
     voterTotal = Number(result.total_count);
     voterPageCount = Number(result.page_count);
+    currentVoterRows = result.rows;
     const startIndex = voterTotal ? (voterPage - 1) * 100 : 0;
     const endIndex = Math.min(startIndex + result.rows.length, voterTotal);
 
     box.innerHTML = voterTotal ? `<table><thead><tr>
-      <th>#</th><th>NISN</th><th>Nama</th><th>Kelas</th><th>Tanggal Lahir</th><th>Jenis Kelamin</th><th>Status Hak Suara</th><th>Waktu Memilih</th>
+      <th>#</th><th>NISN</th><th>Nama</th><th>Kelas</th><th>Tanggal Lahir</th><th>Jenis Kelamin</th><th>Status Hak Suara</th><th>Waktu Memilih</th><th>Aksi</th>
     </tr></thead><tbody>${result.rows.map((r,i) => `<tr>
       <td>${startIndex + i + 1}</td><td>${escapeHtml(r.nisn)}</td><td>${escapeHtml(r.nama)}</td><td>${escapeHtml(r.nama_kelas)}</td>
       <td>${escapeHtml(r.tgl_lahir || '-')}</td><td>${escapeHtml(r.jenis_kelamin || '-')}</td>
       <td><span class="status-pill ${r.status_memilih?'open':'closed'}">${r.status_memilih?'SUDAH MEMILIH':'BELUM MEMILIH'}</span></td>
-      <td>${escapeHtml(formatDateTime(r.waktu_memilih))}</td>
+      <td>${escapeHtml(formatDateTime(r.waktu_memilih))}</td><td><button class="btn secondary small" type="button" data-voter-edit="${Number(r.id)}" aria-label="Edit pemilih ${escapeHtml(r.nama)}">Edit</button></td>
     </tr>`).join('')}</tbody></table>
     <nav class="voter-pagination" aria-label="Navigasi daftar pemilih">
       <span>Menampilkan ${startIndex + 1}–${endIndex} dari ${voterTotal} pemilih · Halaman ${voterPage} dari ${voterPageCount}</span>
@@ -234,6 +242,53 @@ export async function loadVoters(page = 1) {
   } catch(e) {
     box.innerHTML = `<div class="notice">${escapeHtml(e.message)}</div>`;
   }
+}
+
+async function editVoter(row) {
+  const name = window.prompt('Nama pemilih', row.nama || '');
+  if (name === null) return;
+  const className = window.prompt('Nama kelas (kosongkan untuk menghapus kelas)', row.nama_kelas || '');
+  if (className === null) return;
+  const birthDate = window.prompt('Tanggal lahir (YYYY-MM-DD, opsional)', row.tgl_lahir || '');
+  if (birthDate === null) return;
+  const gender = window.prompt('Jenis kelamin (opsional)', row.jenis_kelamin || '');
+  if (gender === null) return;
+
+  const normalizedClassName = className.trim().toLocaleLowerCase('id-ID');
+  const selectedClass = normalizedClassName
+    ? classes.find(item => item.nama_kelas.trim().toLocaleLowerCase('id-ID') === normalizedClassName)
+    : null;
+  if (normalizedClassName && !selectedClass) {
+    showVoterMessage('Kelas tidak ditemukan. Muat ulang daftar kelas lalu pilih nama yang tersedia.', true);
+    return;
+  }
+  if (birthDate.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate.trim())) {
+    showVoterMessage('Tanggal lahir harus memakai format YYYY-MM-DD.', true);
+    return;
+  }
+  if (!window.confirm('Simpan perubahan data pemilih? Status hak suara tidak akan diubah. Sinkronisasi Data Induk berikutnya dapat memperbarui kembali data siswa.')) return;
+
+  try {
+    await adminApi.editVoter({
+      p_voter_id: row.id,
+      p_nama: name.trim(),
+      p_kelas_id: selectedClass?.id ?? null,
+      p_tgl_lahir: birthDate.trim() || null,
+      p_jenis_kelamin: gender.trim() || null
+    });
+    await loadVoters(voterPage);
+    showVoterMessage('Data pemilih berhasil diperbarui.');
+  } catch (error) {
+    showVoterMessage(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+function showVoterMessage(text, isError = false) {
+  const box = document.getElementById('voterRegistry');
+  const message = document.createElement('p');
+  message.className = isError ? 'notice' : 'small-note';
+  message.textContent = text;
+  box.prepend(message);
 }
 
 function downloadTemplate() {

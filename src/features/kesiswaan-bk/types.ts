@@ -75,6 +75,18 @@ export type SchoolHeader = {
   logo_url_2: string;
   province_logo_url: string;
   school_logo_url: string;
+  letterhead_1_government_font_size_pt?: number;
+  letterhead_1_department_font_size_pt?: number;
+  letterhead_1_school_name_font_size_pt?: number;
+  letterhead_1_address_font_size_pt?: number;
+  letterhead_2_government_font_size_pt?: number;
+  letterhead_2_department_font_size_pt?: number;
+  letterhead_2_school_name_font_size_pt?: number;
+  letterhead_2_address_font_size_pt?: number;
+  letterhead_3_government_font_size_pt?: number;
+  letterhead_3_department_font_size_pt?: number;
+  letterhead_3_school_name_font_size_pt?: number;
+  letterhead_3_address_font_size_pt?: number;
 };
 export type CounselorOption = { id: string; name: string };
 export type AssignmentStudent = StudentOption & { counselor_profile_id: string | null };

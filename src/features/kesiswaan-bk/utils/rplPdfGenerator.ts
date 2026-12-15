@@ -2,6 +2,11 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { RplEditorContent, SchoolHeader } from "../types";
 import { drawStandardPdfSignatureBlock } from "../../../lib/pdfDocumentLayout";
+import {
+  DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES,
+  getSchoolLetterhead,
+  type LetterheadFontSizeKey,
+} from "../../../services/masterDataService";
 
 export type RplPdfData = RplEditorContent & {
   komponen_layanan: string;
@@ -20,25 +25,44 @@ type PdfSettings = SchoolHeader & {
 };
 
 async function imageAsPng(url: string): Promise<{ data: string; width: number; height: number } | null> {
+  let bitmap: ImageBitmap | null = null;
+  let svgUrl: string | null = null;
   try {
     const response = await fetch(url, { mode: "cors" });
     if (!response.ok) return null;
-    const bitmap = await createImageBitmap(await response.blob());
-    const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    const width = bitmap.width;
-    const height = bitmap.height;
-    const context = canvas.getContext("2d");
-    if (!context) {
-      bitmap.close();
-      return null;
+    const blob = await response.blob();
+    let source: CanvasImageSource;
+    let width: number;
+    let height: number;
+    try {
+      bitmap = await createImageBitmap(blob);
+      source = bitmap;
+      width = bitmap.width;
+      height = bitmap.height;
+    } catch (error) {
+      const isSvg = blob.type.toLowerCase().includes("svg")
+        || new URL(url, window.location.href).pathname.toLowerCase().endsWith(".svg");
+      if (!isSvg) throw error;
+      const image = new Image();
+      svgUrl = URL.createObjectURL(blob);
+      image.src = svgUrl;
+      await image.decode();
+      source = image;
+      width = image.naturalWidth;
+      height = image.naturalHeight;
     }
-    context.drawImage(bitmap, 0, 0);
-    bitmap.close();
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(source, 0, 0);
     return { data: canvas.toDataURL("image/png"), width, height };
   } catch {
     return null;
+  } finally {
+    bitmap?.close();
+    if (svgUrl) URL.revokeObjectURL(svgUrl);
   }
 }
 
@@ -103,6 +127,13 @@ function createPdf(data: RplPdfData, settings: PdfSettings) {
     const logos = await schoolLogoDataUrls(settings);
     const alternative = settings.layout === "2";
     const headingFont = alternative ? "times" : "helvetica";
+    const letterhead = getSchoolLetterhead(settings, settings.layout);
+    const hasCustomFonts = (Object.keys(DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES) as LetterheadFontSizeKey[])
+      .some(key => letterhead.font_sizes[key] !== DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES[key]);
+    const selectedFontSize = (key: LetterheadFontSizeKey, fallback: number) =>
+      letterhead.font_sizes[key] === DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES[key]
+        ? fallback
+        : letterhead.font_sizes[key];
     if (alternative) {
       drawLogo(doc, logos.provinceLogo, 16, 11, 23, 27);
       drawLogo(doc, logos.schoolLogo, pageWidth - 39, 11, 23, 27);
@@ -110,18 +141,36 @@ function createPdf(data: RplPdfData, settings: PdfSettings) {
       drawLogo(doc, logos.provinceLogo, (pageWidth - 20) / 2, 7, 20, 23);
     }
 
-    doc.setFont(headingFont, "normal");
-    doc.setFontSize(14);
-    doc.text("PEMERINTAH PROVINSI SULAWESI SELATAN", pageWidth / 2, alternative ? 20 : 35, { align: "center" });
-    doc.setFont(headingFont, "bold");
-    doc.setFontSize(16);
-    doc.text("DINAS PENDIDIKAN", pageWidth / 2, alternative ? 27 : 42, { align: "center" });
-    doc.setFontSize(18);
-    doc.text(settings.school_name || "UPT SMA NEGERI 7 MAROS", pageWidth / 2, alternative ? 34 : 50, { align: "center" });
-    doc.setFont(headingFont, "italic");
-    doc.setFontSize(alternative ? 6 : 7);
-    doc.text(settings.letterhead || "", pageWidth / 2, alternative ? 40 : 55, { align: "center", maxWidth: pageWidth - (alternative ? 66 : 30) });
-    const lineY = alternative ? 43 : 59;
+    let lineY: number;
+    if (hasCustomFonts) {
+      let textY = alternative ? 18 : 32;
+      const maxWidth = pageWidth - (alternative ? 78 : 30);
+      const drawHeadingLine = (text: string, size: number, style: "normal" | "bold" | "italic") => {
+        doc.setFont(headingFont, style);
+        doc.setFontSize(size);
+        const lines = doc.splitTextToSize(text, maxWidth);
+        doc.text(lines, pageWidth / 2, textY, { align: "center" });
+        textY += lines.length * size * 0.45;
+      };
+      drawHeadingLine("PEMERINTAH PROVINSI SULAWESI SELATAN", selectedFontSize("government", 14), "normal");
+      drawHeadingLine("DINAS PENDIDIKAN", selectedFontSize("department", 16), "bold");
+      drawHeadingLine(settings.school_name || "UPT SMA NEGERI 7 MAROS", selectedFontSize("schoolName", 18), "bold");
+      drawHeadingLine(settings.letterhead || "", selectedFontSize("address", alternative ? 6 : 7), "italic");
+      lineY = textY + 2;
+    } else {
+      doc.setFont(headingFont, "normal");
+      doc.setFontSize(14);
+      doc.text("PEMERINTAH PROVINSI SULAWESI SELATAN", pageWidth / 2, alternative ? 20 : 35, { align: "center" });
+      doc.setFont(headingFont, "bold");
+      doc.setFontSize(16);
+      doc.text("DINAS PENDIDIKAN", pageWidth / 2, alternative ? 27 : 42, { align: "center" });
+      doc.setFontSize(18);
+      doc.text(settings.school_name || "UPT SMA NEGERI 7 MAROS", pageWidth / 2, alternative ? 34 : 50, { align: "center" });
+      doc.setFont(headingFont, "italic");
+      doc.setFontSize(alternative ? 6 : 7);
+      doc.text(settings.letterhead || "", pageWidth / 2, alternative ? 40 : 55, { align: "center", maxWidth: pageWidth - (alternative ? 66 : 30) });
+      lineY = alternative ? 43 : 59;
+    }
     doc.setLineWidth(1.1);
     doc.line(15, lineY, pageWidth - 15, lineY);
     doc.setLineWidth(0.35);

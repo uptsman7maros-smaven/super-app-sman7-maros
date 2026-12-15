@@ -1,9 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useAutoDismissMessage } from "./hooks/useAutoDismissMessage";
 import { supabase } from "./lib/supabase";
 import { useSchoolContext } from "./context/useSchoolContext";
 import { logAppActivity, normalizeActivityActorLabel } from "./services/activityLogService";
 import type { AppModuleRegistryEntry } from "./services/moduleRegistry";
-import { DEFAULT_SCHOOL_LETTERHEAD_ADDRESS, getSchoolLetterhead } from "./services/masterDataService";
+import {
+  DEFAULT_SCHOOL_LETTERHEAD_ADDRESS,
+  DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES,
+  getSchoolLetterhead,
+  type LetterheadFontSizeKey,
+  type LetterheadSlot,
+} from "./services/masterDataService";
+import { setNonAdminPasswordChangeEnabled } from "./services/passwordChangeSettings";
 import { SchoolLetterheadPreview } from "./components/shared/SchoolLetterheadPicker";
 import {
   getMaintenanceStatus,
@@ -23,6 +31,10 @@ type ActivityItem = {
   module_key?: string;
   details?: string;
 };
+type GuestAccountSettings = {
+  id: number;
+  expiration_hours: number;
+};
 
 const initialSettings: SchoolSettingsForm = {
   school_name: "SMAN 7 Maros",
@@ -33,7 +45,93 @@ const initialSettings: SchoolSettingsForm = {
   logo_url_2: "",
   letterhead_2: DEFAULT_SCHOOL_LETTERHEAD_ADDRESS,
   province_logo_url: "",
+  letterhead_1_government_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.government,
+  letterhead_1_department_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.department,
+  letterhead_1_school_name_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.schoolName,
+  letterhead_1_address_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.address,
+  letterhead_2_government_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.government,
+  letterhead_2_department_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.department,
+  letterhead_2_school_name_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.schoolName,
+  letterhead_2_address_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.address,
+  letterhead_3_government_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.government,
+  letterhead_3_department_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.department,
+  letterhead_3_school_name_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.schoolName,
+  letterhead_3_address_font_size_pt: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.address,
 };
+const LETTERHEAD_FONT_SETTING_COLUMNS: Record<LetterheadSlot, Record<LetterheadFontSizeKey, keyof SchoolSettings>> = {
+  "1": {
+    government: "letterhead_1_government_font_size_pt",
+    department: "letterhead_1_department_font_size_pt",
+    schoolName: "letterhead_1_school_name_font_size_pt",
+    address: "letterhead_1_address_font_size_pt",
+  },
+  "2": {
+    government: "letterhead_2_government_font_size_pt",
+    department: "letterhead_2_department_font_size_pt",
+    schoolName: "letterhead_2_school_name_font_size_pt",
+    address: "letterhead_2_address_font_size_pt",
+  },
+  "3": {
+    government: "letterhead_3_government_font_size_pt",
+    department: "letterhead_3_department_font_size_pt",
+    schoolName: "letterhead_3_school_name_font_size_pt",
+    address: "letterhead_3_address_font_size_pt",
+  },
+};
+const LETTERHEAD_FONT_FIELDS: Array<{ key: LetterheadFontSizeKey; label: string }> = [
+  { key: "government", label: "Pemerintah Provinsi" },
+  { key: "department", label: "Dinas Pendidikan" },
+  { key: "schoolName", label: "Nama sekolah" },
+  { key: "address", label: "Alamat" },
+];
+
+function LetterheadFontSizeControls({
+  slot,
+  settings,
+  onChange,
+  onReset,
+}: {
+  slot: LetterheadSlot;
+  settings: SchoolSettingsForm;
+  onChange: (column: keyof SchoolSettings, value: number) => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className="pi-letterhead-font-controls">
+      <div className="pi-letterhead-font-controls-heading">
+        <strong>Ukuran font kop (pt)</strong>
+        <button type="button" className="pi-secondary" onClick={onReset}>Reset ke Default</button>
+      </div>
+      <div className="pi-letterhead-font-fields">
+        {LETTERHEAD_FONT_FIELDS.map(({ key, label }) => {
+          const column = LETTERHEAD_FONT_SETTING_COLUMNS[slot][key];
+          const currentValue = settings[column];
+          const value = typeof currentValue === "number"
+            ? currentValue
+            : DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES[key];
+          return (
+            <label key={key}>
+              {label}
+              <span className="pi-letterhead-font-input">
+                <input
+                  type="number"
+                  min={6}
+                  max={36}
+                  step={1}
+                  required
+                  aria-label={`Ukuran font ${label} Kop Surat ${slot}`}
+                  value={value}
+                  onChange={event => onChange(column, Number(event.target.value))}
+                />
+                <span>pt</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export default function PengaturanIntegrasi({
   onModulesUpdated,
@@ -84,15 +182,28 @@ export default function PengaturanIntegrasi({
   const [moduleSyncLoading, setModuleSyncLoading] = useState(false);
   const [logoUploading, setLogoUploading] = useState<"province" | "school" | null>(null);
   const [message, setMessage] = useState("");
+  useAutoDismissMessage(message, setMessage);
   const [newService, setNewService] = useState({ service_name: "", service_url: "", notes: "" });
   const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
   const [maintenanceMessage, setMaintenanceMessage] = useState("");
   const [maintenanceLoading, setMaintenanceLoading] = useState(false);
   const [maintenanceSaving, setMaintenanceSaving] = useState(false);
   const [maintenanceError, setMaintenanceError] = useState("");
+  const [guestExpirationHours, setGuestExpirationHours] = useState(24);
+  const [guestSettingsLoading, setGuestSettingsLoading] = useState(false);
+  const [guestSettingsSaving, setGuestSettingsSaving] = useState(false);
+  const [guestSettingsError, setGuestSettingsError] = useState("");
+  const [passwordChangeEnabled, setPasswordChangeEnabled] = useState(false);
+  const [passwordChangeLoading, setPasswordChangeLoading] = useState(true);
+  const [passwordChangeSaving, setPasswordChangeSaving] = useState(false);
+  const [passwordChangeError, setPasswordChangeError] = useState("");
+  const [adminNewPassword, setAdminNewPassword] = useState("");
+  const [adminConfirmPassword, setAdminConfirmPassword] = useState("");
+  const [adminPasswordSaving, setAdminPasswordSaving] = useState(false);
+  const [adminPasswordMessage, setAdminPasswordMessage] = useState("");
   const isSuperAdmin = currentUser?.role === "super_admin";
 
-  const notify = (s: string) => { setMessage(s); window.setTimeout(() => setMessage(""), 3500); };
+  const notify = (s: string) => { setMessage(s); };
   const syncMissingModules = useCallback(async () => {
     if (!isSuperAdmin || contextLoading || contextError) return;
     const normalize = (value: string) => value.toLocaleLowerCase("id-ID").replace(/[^a-z0-9]/g, "");
@@ -175,6 +286,38 @@ export default function PengaturanIntegrasi({
   useEffect(() => {
     if (!isSuperAdmin) return;
     let active = true;
+    void (async () => {
+      try {
+        const { data, error } = await supabase
+          .from("school_settings")
+          .select("non_admin_password_change_enabled")
+          .order("id")
+          .limit(1)
+          .maybeSingle();
+        if (!active) return;
+        if (error) throw error;
+        if (!data || typeof data.non_admin_password_change_enabled !== "boolean") {
+          throw new Error("Pengaturan Ubah Kata Sandi belum tersedia. Pastikan migrasi sudah diterapkan.");
+        }
+        setPasswordChangeEnabled(data.non_admin_password_change_enabled);
+      } catch (error) {
+        if (active) {
+          setPasswordChangeError(error instanceof Error
+            ? error.message
+            : "Pengaturan Ubah Kata Sandi gagal dimuat.");
+        }
+      } finally {
+        if (active) setPasswordChangeLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [isSuperAdmin]);
+
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    let active = true;
     const timer = window.setTimeout(() => {
       setMaintenanceLoading(true);
       setMaintenanceError("");
@@ -210,6 +353,44 @@ export default function PengaturanIntegrasi({
       unsubscribe();
     };
   }, [currentUser?.id, isSuperAdmin]);
+
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setGuestSettingsLoading(true);
+      setGuestSettingsError("");
+      void Promise.resolve(
+        supabase
+          .from("guest_account_settings")
+          .select("id,expiration_hours")
+          .eq("id", 1)
+          .maybeSingle(),
+      )
+        .then(({ data, error }) => {
+          if (!active) return;
+          if (error) {
+            setGuestSettingsError(`Pengaturan masa berlaku Akun Tamu gagal dimuat: ${error.message}`);
+            return;
+          }
+          if (!data) {
+            setGuestSettingsError("Pengaturan masa berlaku Akun Tamu belum tersedia di database.");
+            return;
+          }
+          setGuestExpirationHours((data as GuestAccountSettings).expiration_hours);
+        })
+        .catch((error: unknown) => {
+          if (active) setGuestSettingsError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          if (active) setGuestSettingsLoading(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [isSuperAdmin]);
 
   async function uploadSchoolLogo(target: "province" | "school", event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
@@ -266,6 +447,113 @@ export default function PengaturanIntegrasi({
       notify(error instanceof Error ? `Gagal menyimpan: ${error.message}` : "Identitas sekolah gagal disimpan.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  function updateLetterheadFontSize(column: keyof SchoolSettings, value: number) {
+    setSettingsDraft({ ...settings, [column]: value });
+  }
+
+  function resetLetterheadFontSizes(slot: LetterheadSlot) {
+    const columns = LETTERHEAD_FONT_SETTING_COLUMNS[slot];
+    setSettingsDraft({
+      ...settings,
+      [columns.government]: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.government,
+      [columns.department]: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.department,
+      [columns.schoolName]: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.schoolName,
+      [columns.address]: DEFAULT_SCHOOL_LETTERHEAD_FONT_SIZES.address,
+    });
+  }
+
+  async function saveGuestExpirationSettings(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!isSuperAdmin || !currentUser) {
+      setGuestSettingsError("Hanya Administrator yang dapat mengubah masa berlaku Akun Tamu.");
+      return;
+    }
+    if (!Number.isInteger(guestExpirationHours) || guestExpirationHours < 1 || guestExpirationHours > 720) {
+      setGuestSettingsError("Durasi harus berupa bilangan bulat antara 1 dan 720 jam.");
+      return;
+    }
+
+    setGuestSettingsSaving(true);
+    setGuestSettingsError("");
+    try {
+      const { error } = await supabase
+        .from("guest_account_settings")
+        .update({
+          expiration_hours: guestExpirationHours,
+          updated_at: new Date().toISOString(),
+          updated_by: currentUser.id,
+        })
+        .eq("id", 1)
+        .select("id")
+        .single();
+      if (error) throw error;
+      notify(`Masa berlaku Akun Tamu baru diatur menjadi ${guestExpirationHours} jam.`);
+    } catch (error) {
+      setGuestSettingsError(error instanceof Error
+        ? `Pengaturan Akun Tamu gagal disimpan: ${error.message}`
+        : "Pengaturan Akun Tamu gagal disimpan.");
+    } finally {
+      setGuestSettingsSaving(false);
+    }
+  }
+
+  async function savePasswordChangeSetting(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!isSuperAdmin) {
+      setPasswordChangeError("Hanya Administrator yang dapat mengubah fitur Ubah Kata Sandi.");
+      return;
+    }
+
+    setPasswordChangeSaving(true);
+    setPasswordChangeError("");
+    try {
+      await setNonAdminPasswordChangeEnabled(passwordChangeEnabled);
+      const auditWarning = await auditSettings(
+        passwordChangeEnabled ? "Ubah kata sandi pengguna diaktifkan" : "Ubah kata sandi pengguna dinonaktifkan",
+        "Pengecualian Administrator tetap diizinkan.",
+      );
+      notify(auditWarning || `Fitur Ubah Kata Sandi untuk pengguna non-Administrator ${passwordChangeEnabled ? "diaktifkan" : "dinonaktifkan"}.`);
+    } catch (error) {
+      setPasswordChangeError(error instanceof Error
+        ? `Pengaturan Ubah Kata Sandi gagal disimpan: ${error.message}`
+        : "Pengaturan Ubah Kata Sandi gagal disimpan.");
+    } finally {
+      setPasswordChangeSaving(false);
+    }
+  }
+
+  async function changeAdministratorPassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAdminPasswordMessage("");
+    if (!isSuperAdmin) {
+      setAdminPasswordMessage("Hanya Administrator yang dapat mengubah kata sandi akun ini.");
+      return;
+    }
+    if (adminNewPassword.length < 12) {
+      setAdminPasswordMessage("Kata sandi harus memiliki minimal 12 karakter.");
+      return;
+    }
+    if (adminNewPassword !== adminConfirmPassword) {
+      setAdminPasswordMessage("Konfirmasi kata sandi belum sama.");
+      return;
+    }
+
+    setAdminPasswordSaving(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: adminNewPassword });
+      if (error) throw error;
+      setAdminNewPassword("");
+      setAdminConfirmPassword("");
+      setAdminPasswordMessage("Kata sandi Administrator berhasil diperbarui.");
+    } catch (error) {
+      setAdminPasswordMessage(error instanceof Error
+        ? `Kata sandi Administrator gagal diperbarui: ${error.message}`
+        : "Kata sandi Administrator gagal diperbarui.");
+    } finally {
+      setAdminPasswordSaving(false);
     }
   }
 
@@ -379,10 +667,14 @@ export default function PengaturanIntegrasi({
     notify("Manifest metadata diunduh. Ini bukan backup penuh database.");
   }
 
-  const tabs = [
+  const tabs: Array<[string, string]> = [
     ["identitas", "Identitas sekolah"], ["modul", "Modul & menu"], ["integrasi", "Pusat integrasi"],
     ["aktivitas", "Log aktivitas"], ["backup", "Backup & sistem"]
   ];
+  if (isSuperAdmin) {
+    tabs.splice(3, 0, ["keamanan", "Keamanan akun"]);
+    tabs.splice(4, 0, ["tamu", "Akun Tamu"]);
+  }
 
   return <div className="pi-wrap">
     <header className="pi-hero">
@@ -420,6 +712,7 @@ export default function PengaturanIntegrasi({
               <input type="file" accept="image/png,image/jpeg" onChange={event => void uploadSchoolLogo("province", event)} disabled={logoUploading !== null} />
             </label>
             <label>Alamat surat<textarea rows={3} value={settings.letterhead} onChange={e => setSettingsDraft({...settings, letterhead:e.target.value})} /></label>
+            <LetterheadFontSizeControls slot="1" settings={settings} onChange={updateLetterheadFontSize} onReset={() => resetLetterheadFontSizes("1")} />
             <SchoolLetterheadPreview letterhead={getSchoolLetterhead(settings, "1")} />
           </fieldset>
           <fieldset className="pi-letterhead-card">
@@ -428,11 +721,13 @@ export default function PengaturanIntegrasi({
               <input type="file" accept="image/png,image/jpeg" onChange={event => void uploadSchoolLogo("school", event)} disabled={logoUploading !== null} />
             </label>
             <label>Alamat surat<textarea rows={3} value={settings.letterhead_2} onChange={e => setSettingsDraft({...settings, letterhead_2:e.target.value})} /></label>
+            <LetterheadFontSizeControls slot="2" settings={settings} onChange={updateLetterheadFontSize} onReset={() => resetLetterheadFontSizes("2")} />
             <SchoolLetterheadPreview letterhead={getSchoolLetterhead(settings, "2")} />
           </fieldset>
           <fieldset className="pi-letterhead-card">
             <legend>Kop Surat 3 · Lambang alternatif</legend>
             <p className="pi-letterhead-static">Menggunakan logo alternatif yang disediakan. Susunan, teks, dan alamat mengikuti Kop Surat 1.</p>
+            <LetterheadFontSizeControls slot="3" settings={settings} onChange={updateLetterheadFontSize} onReset={() => resetLetterheadFontSizes("3")} />
             <SchoolLetterheadPreview letterhead={getSchoolLetterhead(settings, "3")} />
           </fieldset>
           <p className="pi-letterhead-help">Kop 1 memakai lambang Sulawesi Selatan di tengah; Kop 2 memakai lambang provinsi di kiri dan logo sekolah di kanan; Kop 3 memakai susunan Kop 1 dengan lambang alternatif. Alamat mengikuti data sekolah dan otomatis dipakai pada dokumen.</p>
@@ -456,6 +751,98 @@ export default function PengaturanIntegrasi({
         <div className="pi-wide"><button className="pi-primary">Tambah layanan</button></div>
       </form>
       <div className="pi-service-list">{services.map(s => <div className="pi-service" key={s.id}><div className="pi-service-symbol">↗</div><div className="pi-service-info"><strong>{s.service_name}</strong><a href={s.service_url} target="_blank" rel="noreferrer">{s.service_url}</a><small>{s.notes || "Tidak ada keterangan"} · {s.status}</small></div><button className="pi-danger" onClick={() => void removeService(s.id)}>Hapus</button></div>)}</div>
+    </section>}
+
+    {tab === "tamu" && isSuperAdmin && <section className="pi-panel pi-animate">
+      <div className="pi-section-title"><div><span className="pi-kicker">AKSES EKSTERNAL TERBATAS</span><h2>Masa berlaku Akun Tamu</h2><p>Akun Tamu hanya digunakan untuk pengiriman surat dan lembar disposisi. Akun dan sesi diblokir saat kedaluwarsa; pembersihan otomatis database berjalan berkala.</p></div><span className="pi-icon-chip">⏱️</span></div>
+      <form className="pi-form" onSubmit={(event) => void saveGuestExpirationSettings(event)}>
+        <label>Durasi akun baru (jam)
+          <input
+            type="number"
+            min={1}
+            max={720}
+            step={1}
+            required
+            value={guestExpirationHours}
+            disabled={guestSettingsLoading || guestSettingsSaving || Boolean(guestSettingsError && guestSettingsError.includes("belum tersedia"))}
+            onChange={(event) => setGuestExpirationHours(Number(event.target.value))}
+          />
+        </label>
+        <p className="pi-wide">Nilai awal 24 jam. Perubahan berlaku untuk pendaftaran baru; akun yang sudah dibuat tetap memakai waktu kedaluwarsa masing-masing.</p>
+        {guestSettingsError && <p className="maintenance-error pi-wide" role="alert">{guestSettingsError}</p>}
+        <div className="pi-wide pi-actions">
+          <button className="pi-primary" disabled={guestSettingsLoading || guestSettingsSaving || Boolean(guestSettingsError)}>
+            {guestSettingsLoading ? "Memuat..." : guestSettingsSaving ? "Menyimpan..." : "Simpan durasi"}
+          </button>
+        </div>
+      </form>
+    </section>}
+
+    {tab === "keamanan" && isSuperAdmin && <section className="pi-panel pi-animate">
+      <div className="pi-section-title">
+        <div>
+          <span className="pi-kicker">KONTROL AKUN</span>
+          <h2>Ubah Kata Sandi pengguna</h2>
+          <p>Administrator selalu dapat mengubah kata sandi. Saklar ini mengatur akses pengguna lainnya.</p>
+        </div>
+        <span className="pi-icon-chip">🔐</span>
+      </div>
+      <section className="maintenance-settings" aria-labelledby="admin-password-title">
+        <h3 id="admin-password-title">Kata sandi Administrator</h3>
+        <p>Pengaturan ini selalu tersedia bagi Administrator, terlepas dari saklar akses pengguna lainnya.</p>
+        <form className="pi-form" onSubmit={(event) => void changeAdministratorPassword(event)}>
+          <label>Kata sandi baru
+            <input
+              type="password"
+              autoComplete="new-password"
+              minLength={12}
+              required
+              value={adminNewPassword}
+              onChange={(event) => setAdminNewPassword(event.target.value)}
+              disabled={adminPasswordSaving}
+            />
+          </label>
+          <label>Konfirmasi kata sandi baru
+            <input
+              type="password"
+              autoComplete="new-password"
+              minLength={12}
+              required
+              value={adminConfirmPassword}
+              onChange={(event) => setAdminConfirmPassword(event.target.value)}
+              disabled={adminPasswordSaving}
+            />
+          </label>
+          {adminPasswordMessage && <p className="pi-wide" role="status">{adminPasswordMessage}</p>}
+          <div className="pi-wide pi-actions">
+            <button type="submit" className="pi-primary" disabled={adminPasswordSaving}>
+              {adminPasswordSaving ? "Memperbarui..." : "Ubah kata sandi Administrator"}
+            </button>
+          </div>
+        </form>
+      </section>
+      <section className="maintenance-settings" aria-labelledby="password-change-settings-title">
+        <h3 id="password-change-settings-title">Fitur Ubah Kata Sandi</h3>
+        <p>Jika dinonaktifkan, form Ubah Kata Sandi disembunyikan dari pengguna non-Administrator dan mereka melihat keterangan status.</p>
+        <form onSubmit={(event) => void savePasswordChangeSetting(event)}>
+          <label className="maintenance-toggle">
+            <input
+              type="checkbox"
+              checked={passwordChangeEnabled}
+              onChange={(event) => setPasswordChangeEnabled(event.target.checked)}
+              disabled={passwordChangeLoading || passwordChangeSaving || Boolean(passwordChangeError)}
+            />
+            Izinkan pengguna non-Administrator mengubah kata sandi
+          </label>
+          {passwordChangeError && <p className="maintenance-error" role="alert">{passwordChangeError}</p>}
+          <div className="maintenance-actions">
+            <button className="pi-primary" disabled={passwordChangeLoading || passwordChangeSaving || Boolean(passwordChangeError)}>
+              {passwordChangeLoading ? "Memuat pengaturan..." : passwordChangeSaving ? "Menyimpan..." : "Simpan pengaturan"}
+            </button>
+            <small>Perubahan hanya dapat dilakukan oleh Administrator.</small>
+          </div>
+        </form>
+      </section>
     </section>}
 
     {tab === "aktivitas" && <section className="pi-panel pi-animate">

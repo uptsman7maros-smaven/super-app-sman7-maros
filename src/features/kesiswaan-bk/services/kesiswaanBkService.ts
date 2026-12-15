@@ -34,6 +34,11 @@ type StudentsAndYears = {
 };
 
 const STUDENTS_AND_YEARS_CACHE_MS = 90_000;
+const OPTIONAL_CATATAN_BK_CHECK_FIELDS = new Set([
+  "bidang_layanan",
+  "jenis_layanan",
+  "prioritas",
+]);
 const studentsAndYearsCache = new Map<string, { data: StudentsAndYears; cachedAt: number }>();
 const studentsAndYearsRequests = new Map<string, Promise<StudentsAndYears>>();
 
@@ -242,7 +247,7 @@ export function invalidateStudentsAndYearsCache(accountId: string) {
 
 export async function loadSchoolHeader(): Promise<SchoolHeader> {
   const { data, error } = await supabase.from("school_settings")
-    .select("school_name,npsn,letterhead,academic_year,logo_url,letterhead_2,logo_url_2,province_logo_url")
+    .select("school_name,npsn,letterhead,academic_year,logo_url,letterhead_2,logo_url_2,province_logo_url,letterhead_1_government_font_size_pt,letterhead_1_department_font_size_pt,letterhead_1_school_name_font_size_pt,letterhead_1_address_font_size_pt,letterhead_2_government_font_size_pt,letterhead_2_department_font_size_pt,letterhead_2_school_name_font_size_pt,letterhead_2_address_font_size_pt,letterhead_3_government_font_size_pt,letterhead_3_department_font_size_pt,letterhead_3_school_name_font_size_pt,letterhead_3_address_font_size_pt")
     .order("id")
     .limit(1)
     .maybeSingle();
@@ -258,6 +263,18 @@ export async function loadSchoolHeader(): Promise<SchoolHeader> {
     layout: "1",
     province_logo_url: data?.province_logo_url || "",
     school_logo_url: data?.logo_url_2 || data?.logo_url || "/logo-sekolah.png",
+    letterhead_1_government_font_size_pt: data?.letterhead_1_government_font_size_pt,
+    letterhead_1_department_font_size_pt: data?.letterhead_1_department_font_size_pt,
+    letterhead_1_school_name_font_size_pt: data?.letterhead_1_school_name_font_size_pt,
+    letterhead_1_address_font_size_pt: data?.letterhead_1_address_font_size_pt,
+    letterhead_2_government_font_size_pt: data?.letterhead_2_government_font_size_pt,
+    letterhead_2_department_font_size_pt: data?.letterhead_2_department_font_size_pt,
+    letterhead_2_school_name_font_size_pt: data?.letterhead_2_school_name_font_size_pt,
+    letterhead_2_address_font_size_pt: data?.letterhead_2_address_font_size_pt,
+    letterhead_3_government_font_size_pt: data?.letterhead_3_government_font_size_pt,
+    letterhead_3_department_font_size_pt: data?.letterhead_3_department_font_size_pt,
+    letterhead_3_school_name_font_size_pt: data?.letterhead_3_school_name_font_size_pt,
+    letterhead_3_address_font_size_pt: data?.letterhead_3_address_font_size_pt,
   };
 }
 
@@ -532,6 +549,7 @@ export async function saveSectionRecord(
   for (const field of config.fields) {
     const value = form[field.key]?.trim() ?? "";
     payload[field.key] = field.key === "student_id" || field.kind === "date" || field.kind === "time"
+      || (config.key === "Catatan BK" && OPTIONAL_CATATAN_BK_CHECK_FIELDS.has(field.key))
       ? value || null
       : value || "";
   }
@@ -561,6 +579,10 @@ export async function saveSectionRecord(
       : form.target_type === "Kelas"
         ? form.class_id ?? ""
         : form.target_type ?? "";
+    payload.nama_siswa = student?.full_name
+      ?? (form.target_type === "Kelas"
+        ? classes.find(item => item.id === form.class_id)?.name ?? "Kelas"
+        : form.target_type || "Umum");
     payload.status_kasus = form.status_kasus || "Terbuka";
   }
   if (config.key === "Rujukan BK") {

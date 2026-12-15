@@ -26,3 +26,55 @@
   background: linear-gradient(135deg, #16875f, #27a179);
   border-color: transparent;
 }
+
+.pi-letterhead-font-controls {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #e3e7f0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.pi-letterhead-font-controls-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  color: #454c6c;
+  font-size: 12px;
+}
+
+.pi-letterhead-font-controls-heading .pi-secondary {
+  padding: 7px 9px;
+  font-size: 11px;
+}
+
+.pi-letterhead-font-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pi-letterhead-font-fields label {
+  min-width: 0;
+  font-size: 11px;
+}
+
+.pi-letterhead-font-input {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #707894;
+}
+
+.pi-form .pi-letterhead-font-input input {
+  min-width: 0;
+  padding: 8px 9px;
+}
+
+@media (max-width: 560px) {
+  .pi-letterhead-font-fields {
+    grid-template-columns: 1fr;
+  }
+}

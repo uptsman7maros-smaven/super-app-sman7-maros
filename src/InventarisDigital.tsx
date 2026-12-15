@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAutoDismissMessage } from "./hooks/useAutoDismissMessage";
 import type { FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { AlertTriangle, ArrowLeftRight, Building2, Download, FileText, LayoutDashboard, Package, Plus, RefreshCw, Search, ShieldCheck, Wrench, X, QrCode, Printer } from "lucide-react";
@@ -36,6 +37,7 @@ export default function InventarisDigital({ userRole = "", additionalRoles = [] 
  const [tab,setTab]=useState<Tab>("Ringkasan"),[assets,setAssets]=useState<Asset[]>([]),[places,setPlaces]=useState<Place[]>([]),[issues,setIssues]=useState<Issue[]>([]),[loans,setLoans]=useState<Loan[]>([]),[history,setHistory]=useState<HistoryEntry[]>([]);
  const [financeTransactions,setFinanceTransactions]=useState<FinanceLink[]>([]),[financeBudgets,setFinanceBudgets]=useState<FinanceLink[]>([]);
  const [loading,setLoading]=useState(true),[error,setError]=useState(""),[auditWarning,setAuditWarning]=useState(""),[notice,setNotice]=useState(""),[search,setSearch]=useState(""),[condition,setCondition]=useState("Semua");
+ useAutoDismissMessage(notice,setNotice);
  const [modal,setModal]=useState<""|"asset"|"place"|"issue"|"loan"|"move"|"minutes"|"qr">(""),[selected,setSelected]=useState<Asset|null>(null);
  const [af,setAf]=useState({...blankAsset}),[pf,setPf]=useState({...blankPlace}),[ifm,setIfm]=useState({...blankIssue}),[lf,setLf]=useState({...blankLoan});
  const [borrowerPerson,setBorrowerPerson]=useState<PersonOption|null>(null);
