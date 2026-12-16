@@ -293,6 +293,13 @@ export default function AdminPortal({ currentUser }: { currentUser: SchoolUser }
       ? expectedSubjects.some((subject) => !hasScore(subject))
       : !grades.some((grade) => grade.score !== null && String(grade.score).trim() !== "");
   });
+  const incompleteGradeRecordIds = new Set(incompleteGradeRecords.map((record) => record.id));
+  const sklReadyCount = records.filter((record) => (
+    record.status === "LULUS"
+    && !incompleteGradeRecordIds.has(record.id)
+    && Boolean(record.skl_number.trim() && record.skl_issue_date)
+    && (!campaign?.tte_enabled || record.tte_status === "SUDAH_DITANDATANGANI")
+  )).length;
   const selectedClassProgram = classPrograms.find((item) => item.class_id === selectedClassId);
 
   const updateDraft = <K extends keyof CampaignDraft>(field: K, value: CampaignDraft[K]) => {
@@ -1533,7 +1540,7 @@ export default function AdminPortal({ currentUser }: { currentUser: SchoolUser }
 
           <section className="graduation-panel">
             <div className="graduation-panel-heading">
-              <div><h2>Data Kelulusan Peserta</h2><p>{records.length} siswa · status awal aman: Ditunda sampai diperbarui.</p></div>
+              <div><h2>Data Kelulusan Peserta</h2><p>{records.length} siswa · status awal aman: Ditunda sampai diperbarui. Siap terbit: {sklReadyCount} siswa.</p></div>
               <label>Filter kelas
                 <select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}>
                   <option value="">Semua kelas</option>
@@ -1543,7 +1550,7 @@ export default function AdminPortal({ currentUser }: { currentUser: SchoolUser }
             </div>
             <div className="graduation-table-scroll">
               <table className="graduation-admin-table">
-                <thead><tr><th>Peserta</th><th>Program</th><th>Status</th><th>Rata-rata</th><th>Nomor SKL</th><th>Nilai mapel (JSON)</th><th></th></tr></thead>
+                <thead><tr><th>Peserta</th><th>Program</th><th>Status</th><th>Rata-rata</th><th>Nomor SKL</th><th>Kesiapan SKL / TTE</th><th>Nilai mapel (JSON)</th><th></th></tr></thead>
                 <tbody>{visibleRecords.map((record) => (
                   <tr key={record.id}>
                     <td>
@@ -1560,6 +1567,14 @@ export default function AdminPortal({ currentUser }: { currentUser: SchoolUser }
                     </select></td>
                     <td><input aria-label={`Rata-rata ${record.student_name}`} type="number" min="0" max="100" step="0.01" value={record.average_score ?? ""} onChange={(event) => updateRecord(record.id, "average_score", event.target.value === "" ? null : Number(event.target.value))} disabled={!canEditRecords || campaign.is_published} /></td>
                     <td><input aria-label={`Nomor SKL ${record.student_name}`} value={record.skl_number ?? ""} onChange={(event) => updateRecord(record.id, "skl_number", event.target.value)} disabled={!canEditRecords || campaign.is_published} /></td>
+                    <td>
+                      <small>{incompleteGradeRecordIds.has(record.id) ? "Nilai mapel belum lengkap" : "Nilai mapel lengkap"}</small>
+                      <small>{record.skl_number.trim() && record.skl_issue_date ? "Nomor & tanggal SKL lengkap" : "Nomor/tanggal SKL belum lengkap"}</small>
+                      <small>{!campaign.tte_enabled ? "TTE tidak diaktifkan"
+                        : record.tte_status === "SUDAH_DITANDATANGANI" ? "TTE ditandatangani"
+                          : record.tte_status === "MENUNGGU_TTE" ? "TTE menunggu"
+                            : record.tte_status === "GAGAL" ? "TTE gagal" : "TTE belum diminta"}</small>
+                    </td>
                     <td><textarea aria-label={`Nilai mata pelajaran ${record.student_name}`} rows={2} value={gradeJsonDrafts[record.id] ?? JSON.stringify(record.grades_json ?? [])} onChange={(event) => setGradeJsonDrafts((current) => ({ ...current, [record.id]: event.target.value }))} disabled={!canEditRecords || campaign.is_published} /></td>
                     <td>{canEditRecords && !campaign.is_published && <button type="button" className="graduation-icon-button" title="Simpan perubahan" aria-label={`Simpan ${record.student_name}`} onClick={() => void saveRecord(record)} disabled={busy}><Save size={16} /></button>}</td>
                   </tr>

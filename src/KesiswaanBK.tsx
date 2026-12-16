@@ -113,8 +113,11 @@ export default function KesiswaanBK({
 }) {
   const isCounselingModule = module === "bimbingan-konseling";
   const [active, setActive] = useState<SectionKey>(() => isCounselingModule ? "Catatan BK" : "Prestasi");
-  const [view, setView] = useState<ViewMode>("data");
+  const [view, setView] = useState<ViewMode>(() =>
+    isCounselingModule && (userRole || currentUser.role) === "guru_bk" ? "teacher" : "data",
+  );
   const role = (userRole || currentUser.role) as UserRole;
+  const [counselorStage, setCounselorStage] = useState<"queue" | "session" | "profile">("queue");
   const hasModuleAccess = isCounselingModule
     || (!["guru", "guru_bk"].includes(role) || canAccessKesiswaan);
   const [workflowTab, setWorkflowTab] = useState<CounselingWorkspaceTab>(
@@ -386,14 +389,15 @@ export default function KesiswaanBK({
   }, [currentUser.id, hasModuleAccess, isStudentCounseling, studentSummaryKey, students]);
 
   useEffect(() => {
-    if (!isCounselingModule || !hasModuleAccess || view !== "alerts" || !canSeeAlerts) return;
+    const integratedQueueVisible = isCounselingModule && role === "guru_bk" && counselorStage === "queue";
+    if (!isCounselingModule || !hasModuleAccess || (view !== "alerts" && !integratedQueueVisible) || !canSeeAlerts) return;
     const timer = window.setTimeout(() => { void refreshAlerts(); }, 0);
     const interval = window.setInterval(() => { void refreshAlerts(); }, 5 * 60_000);
     return () => {
       window.clearTimeout(timer);
       window.clearInterval(interval);
     };
-  }, [canSeeAlerts, hasModuleAccess, isCounselingModule, refreshAlerts, view]);
+  }, [canSeeAlerts, counselorStage, hasModuleAccess, isCounselingModule, refreshAlerts, role, view]);
 
   useEffect(() => {
     let activeEffect = true;
@@ -479,6 +483,20 @@ export default function KesiswaanBK({
     setView("teacher");
     setNotice("");
     setError("");
+  }
+
+  function selectCounselorStage(stage: "queue" | "session" | "profile") {
+    if (!isCounselingModule || role !== "guru_bk") return;
+    setCounselorStage(stage);
+    setError("");
+    setNotice("");
+    if (stage === "queue") {
+      setTeacherTab("Rujukan Masuk");
+      setView("teacher");
+    } else {
+      setWorkflowTab(stage === "session" ? "Konsultasi BK" : "Daftar Siswa Asuh");
+      setView("workflow");
+    }
   }
 
   function startAlertFollowUp(alert: AttendanceBkAlert, kind: "note" | "schedule") {
@@ -744,6 +762,13 @@ export default function KesiswaanBK({
       {notice && <div className="kb-success" role="status">{notice}</div>}
 
       <nav className="kb-tabs" aria-label={isCounselingModule ? "Bagian Bimbingan dan Konseling" : "Bagian Kesiswaan"}>
+        {isCounselingModule && role === "guru_bk" ? <>
+          <button type="button" className={counselorStage === "queue" ? "active" : ""} onClick={() => selectCounselorStage("queue")}>
+            Antrean Kasus & Peringatan Dini{(stats.unreadAlerts ?? 0) || pendingReferralCount ? ` (${(stats.unreadAlerts ?? 0) + pendingReferralCount})` : ""}
+          </button>
+          <button type="button" className={counselorStage === "session" ? "active" : ""} onClick={() => selectCounselorStage("session")}>Sesi Konseling</button>
+          <button type="button" className={counselorStage === "profile" ? "active" : ""} onClick={() => selectCounselorStage("profile")}>Profil & Pusat Cetak</button>
+        </> : <>
         {moduleSections.filter(section => section.key !== "Rencana Karir" || canSeePrivateNotes).map(section => (
           <button
             key={section.key}
@@ -768,6 +793,7 @@ export default function KesiswaanBK({
           🔔 Peringatan Absensi{stats.unreadAlerts ? ` (${stats.unreadAlerts})` : ""}
         </button>}
         {isCounselingModule && canManageAssignments && <button className={view === "assignments" ? "active" : ""} type="button" onClick={() => setView("assignments")}>👥 Penugasan Guru BK</button>}
+        </>}
       </nav>
 
       {view === "workflow" && workflowTabs.includes(workflowTab) && (
@@ -811,7 +837,31 @@ export default function KesiswaanBK({
                 ? (student, context) => openParentLetter(student, context)
                 : undefined}
               onPendingReferralCountChange={setPendingReferralCount}
+              onScheduleConsultation={role === "guru_bk" ? (student, topic) => {
+                setConsultationStudentId(student.id);
+                setConsultationPrefillTopic(topic);
+                selectCounselorStage("session");
+              } : undefined}
             />
+      )}
+      {view === "teacher" && isCounselingModule && role === "guru_bk" && counselorStage === "queue" && (
+        <CounselingWorkflowPanel
+          key="counselor-queue-inbox"
+          tab="Kotak Masuk Curhat"
+          role={role}
+          currentUser={currentUser}
+          students={students}
+          classes={classes}
+          academicYears={academicYears}
+          schoolHeader={schoolHeader}
+          onPrint={() => printWithOrientation(printOrientation)}
+          onStudentServiceChange={() => setStudentSummaryReload(value => value + 1)}
+          onCreateRplFromTopic={topic => {
+            setRplPrefillTopic(topic);
+            selectCounselorStage("profile");
+            setWorkflowTab("Generator RPL");
+          }}
+        />
       )}
 
       {view === "data" && canSeeSection && <>
@@ -883,7 +933,7 @@ export default function KesiswaanBK({
         </>}
       </>}
 
-      {view === "alerts" && canSeeAlerts && (
+      {(view === "alerts" || (isCounselingModule && role === "guru_bk" && counselorStage === "queue")) && canSeeAlerts && (
         <AttendanceAlertsPanel
           alerts={alerts}
           students={students}

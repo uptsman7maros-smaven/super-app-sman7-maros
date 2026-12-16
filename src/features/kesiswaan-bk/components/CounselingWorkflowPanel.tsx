@@ -76,6 +76,12 @@ type Props = {
 };
 
 const AREA_OPTIONS = ["Pribadi", "Sosial", "Belajar", "Karir"] as const;
+const SERVICE_TYPE_OPTIONS = [
+  "Konseling Individu", "Konseling Kelompok", "Bimbingan Klasikal",
+  "Bimbingan Kelompok", "Konsultasi", "Mediasi", "Kunjungan Rumah",
+  "Alih Tangan Kasus", "Layanan Informasi", "Home Visit",
+  "Konferensi Kasus", "Panggilan Orang Tua", "Pemanggilan Orang Tua",
+] as const;
 const STUDENT_PAGE_SIZE = 6;
 const RPL_PRESETS = [
   "Pencegahan & Penanganan Bullying (Perundungan)",
@@ -274,6 +280,8 @@ export default function CounselingWorkflowPanel({
     end_time: string;
     outcome_summary: string;
     follow_up: string;
+    service_area: (typeof AREA_OPTIONS)[number];
+    service_type: (typeof SERVICE_TYPE_OPTIONS)[number];
   }>>({});
   const [visits, setVisits] = useState<HomeVisitRow[]>([]);
   const [rpls, setRpls] = useState<RplRow[]>([]);
@@ -302,6 +310,8 @@ export default function CounselingWorkflowPanel({
     scheduled_date: "",
     start_time: "",
     end_time: "",
+    service_area: "Pribadi",
+    service_type: "Konseling Individu",
   });
   const [visitForm, setVisitForm] = useState({
     student_id: "",
@@ -696,6 +706,9 @@ export default function CounselingWorkflowPanel({
           const picked = isStudent ? student : students.find(item => item.id === consultForm.student_id);
           if (!picked) { setError("Pilih siswa yang terdaftar."); return; }
           if (!picked.counselor_profile_id) { setError("Guru BK pengasuh belum ditetapkan. Hubungi Admin."); return; }
+          const serviceArea = AREA_OPTIONS.find(area => area === consultForm.service_area);
+          const serviceType = SERVICE_TYPE_OPTIONS.find(type => type === consultForm.service_type);
+          if (!isStudent && (!serviceArea || !serviceType)) { setError("Pilih bidang dan jenis layanan yang valid."); return; }
           void runSave(async () => {
             await saveConsultation({
               student_id: picked.id,
@@ -703,6 +716,8 @@ export default function CounselingWorkflowPanel({
               requester_profile_id: currentUser.id,
               requester_name: consultForm.requester_name,
               topic: consultForm.topic,
+              service_area: isStudent ? null : serviceArea ?? null,
+              service_type: isStudent ? null : serviceType ?? null,
               scheduled_date: consultForm.scheduled_date || null,
               start_time: consultForm.start_time || null,
               end_time: consultForm.end_time || null,
@@ -717,6 +732,10 @@ export default function CounselingWorkflowPanel({
           {!isStudent && <label><LabelCaption required>Siswa</LabelCaption><select required value={consultForm.student_id} onChange={event => setConsultForm(current => ({ ...current, student_id: event.target.value }))}><option value="">Pilih siswa...</option>{students.map(item => <option key={item.id} value={item.id}>{item.full_name} · {item.class_name}</option>)}</select></label>}
           <label><LabelCaption required>Pemohon</LabelCaption><input required value={consultForm.requester_name} onChange={event => setConsultForm(current => ({ ...current, requester_name: event.target.value }))} /></label>
           <label><LabelCaption required>Topik konsultasi</LabelCaption><input required value={consultForm.topic} onChange={event => setConsultForm(current => ({ ...current, topic: event.target.value }))} /></label>
+          {!isStudent&&<>
+            <label><LabelCaption required>Bidang layanan</LabelCaption><select required value={consultForm.service_area} onChange={event=>setConsultForm(current=>({...current,service_area:event.target.value}))}>{AREA_OPTIONS.map(area=><option key={area}>{area}</option>)}</select></label>
+            <label><LabelCaption required>Jenis layanan</LabelCaption><select required value={consultForm.service_type} onChange={event=>setConsultForm(current=>({...current,service_type:event.target.value}))}>{SERVICE_TYPE_OPTIONS.map(type=><option key={type}>{type}</option>)}</select></label>
+          </>}
           <label>Tanggal yang diharapkan<input type="date" value={consultForm.scheduled_date} onChange={event => setConsultForm(current => ({ ...current, scheduled_date: event.target.value }))} />{weekday(consultForm.scheduled_date)}</label>
           <label>Waktu mulai<input type="time" value={consultForm.start_time} onChange={event => setConsultForm(current => ({ ...current, start_time: event.target.value }))} /></label>
           <label>Waktu selesai<input type="time" value={consultForm.end_time} onChange={event => setConsultForm(current => ({ ...current, end_time: event.target.value }))} /></label>
@@ -730,8 +749,10 @@ export default function CounselingWorkflowPanel({
               end_time: item.end_time ?? "",
               outcome_summary: item.outcome_summary ?? "",
               follow_up: item.follow_up ?? "",
+              service_area: item.service_area ?? "Pribadi",
+              service_type: item.service_type ?? "Konseling Individu",
             };
-            const updateDraft = (key: keyof typeof draft, value: string) => setConsultationDrafts(current => ({
+            const updateDraft = <K extends keyof typeof draft>(key: K, value: typeof draft[K]) => setConsultationDrafts(current => ({
               ...current,
               [item.id]: { ...draft, [key]: value },
             }));
@@ -747,6 +768,14 @@ export default function CounselingWorkflowPanel({
               </>}</td>
               <td>{item.status}</td>
               <td>{isStudent ? item.outcome_summary || "—" : <>
+                <select aria-label="Bidang layanan" value={draft.service_area} onChange={event => {
+                  const area=AREA_OPTIONS.find(value=>value===event.target.value);
+                  if(area)updateDraft("service_area",area);
+                }}>{AREA_OPTIONS.map(area=><option key={area}>{area}</option>)}</select>
+                <select aria-label="Jenis layanan" value={draft.service_type} onChange={event => {
+                  const type=SERVICE_TYPE_OPTIONS.find(value=>value===event.target.value);
+                  if(type)updateDraft("service_type",type);
+                }}>{SERVICE_TYPE_OPTIONS.map(type=><option key={type}>{type}</option>)}</select>
                 <input aria-label="Ringkasan hasil konsultasi" placeholder="Ringkasan hasil" value={draft.outcome_summary} onChange={event => updateDraft("outcome_summary", event.target.value)} />
                 <input aria-label="Tindak lanjut konsultasi" placeholder="Tindak lanjut" value={draft.follow_up} onChange={event => updateDraft("follow_up", event.target.value)} />
                 <span className="kb-print-value">{draft.outcome_summary} · {draft.follow_up}</span>

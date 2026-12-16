@@ -156,6 +156,11 @@ export type ConsultationRow = {
   requester_profile_id: string | null;
   requester_name: string;
   topic: string;
+  service_area?: "Pribadi" | "Sosial" | "Belajar" | "Karir" | null;
+  service_type?: "Konseling Individu" | "Konseling Kelompok" | "Bimbingan Klasikal"
+    | "Bimbingan Kelompok" | "Konsultasi" | "Mediasi" | "Kunjungan Rumah"
+    | "Alih Tangan Kasus" | "Layanan Informasi" | "Home Visit"
+    | "Konferensi Kasus" | "Panggilan Orang Tua" | "Pemanggilan Orang Tua" | null;
   scheduled_date: string | null;
   start_time: string | null;
   end_time: string | null;

@@ -146,6 +146,13 @@ type AttendanceTeacherSchedule = {
   subject: string;
 };
 type AttendanceTeacherScheduleDraft = Omit<AttendanceTeacherSchedule, "id"> & { id: string | null };
+type AttendanceDutyPerson = { person_type: PersonType; person_id: string; person_name: string; class_name: string | null };
+type MissingAttendancePerson = AttendanceDutyPerson & { person_identifier: string; scheduled_start: string | null };
+type AttendanceManualEvent = {
+  id: string; school_date: string; person_type: PersonType; student_id: string | null; teacher_id: string | null;
+  person_identifier: string; person_name: string; class_name: string | null; event_type: string;
+  event_time: string; return_time: string | null; reason: string; created_at: string;
+};
 type AttendanceAbsenceQrReceipt = {
   token: string;
   status: "izin" | "sakit";
@@ -643,6 +650,23 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   const [closureDate, setClosureDate] = useState("");
   const [closureDescription, setClosureDescription] = useState("");
   const [closureSaving, setClosureSaving] = useState(false);
+  const [isDailyPiket, setIsDailyPiket] = useState(false);
+  const [dutyLoading, setDutyLoading] = useState(false);
+  const [dutySaving, setDutySaving] = useState(false);
+  const [dutyError, setDutyError] = useState("");
+  const [dutyNotice, setDutyNotice] = useState("");
+  const [piketDate, setPiketDate] = useState(today());
+  const [assignedPiketTeacherIds, setAssignedPiketTeacherIds] = useState<string[]>([]);
+  const [selectedPiketTeacherIds, setSelectedPiketTeacherIds] = useState<string[]>([]);
+  const [dutyRoster, setDutyRoster] = useState<AttendanceDutyPerson[]>([]);
+  const [missingAttendancePeople, setMissingAttendancePeople] = useState<MissingAttendancePerson[]>([]);
+  const [selectedMissingPeople, setSelectedMissingPeople] = useState<string[]>([]);
+  const [manualEvents, setManualEvents] = useState<AttendanceManualEvent[]>([]);
+  const [manualPersonType, setManualPersonType] = useState<PersonType>("siswa");
+  const [manualPersonId, setManualPersonId] = useState("");
+  const [manualEventTime, setManualEventTime] = useState("14:00");
+  const [manualReturnTime, setManualReturnTime] = useState("");
+  const [manualReason, setManualReason] = useState("");
   const [myStudentQrs, setMyStudentQrs] = useState<StudentAttendanceQr[]>([]);
   const [studentQrLoading, setStudentQrLoading] = useState(false);
   const [studentQrError, setStudentQrError] = useState("");
@@ -718,6 +742,145 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
   const canRecordAttendance = isSelfService || canManageAttendance;
   const canViewAllAttendance = ["super_admin", "operator", "kepala_sekolah", "kepala_tata_usaha", "staff_tata_usaha"].includes(role);
   const canManageWhatsapp = ["super_admin", "operator", "kepala_sekolah"].includes(role);
+  const canAccessDutyTools = canManageAttendance || isDailyPiket;
+
+  const loadDutyTools = useCallback(async () => {
+    if (!canAccessDutyTools) return;
+    setDutyLoading(true);
+    setDutyError("");
+    try {
+      const [rosterResult, missingResult, eventsResult] = await Promise.all([
+        supabase.rpc("attendance_get_duty_roster"),
+        supabase.rpc("attendance_get_missing_today"),
+        supabase.from("attendance_manual_events").select("*").eq("school_date", today()).order("created_at", { ascending: false }),
+      ]);
+      if (rosterResult.error) throw rosterResult.error;
+      if (missingResult.error) throw missingResult.error;
+      if (eventsResult.error) throw eventsResult.error;
+      setDutyRoster(Array.isArray(rosterResult.data) ? rosterResult.data as AttendanceDutyPerson[] : []);
+      setMissingAttendancePeople(Array.isArray(missingResult.data) ? missingResult.data as MissingAttendancePerson[] : []);
+      setManualEvents(Array.isArray(eventsResult.data) ? eventsResult.data as AttendanceManualEvent[] : []);
+      if (canManageAttendance) {
+        const { data, error } = await supabase.from("attendance_duty_assignments")
+          .select("teacher_id").eq("school_date", piketDate);
+        if (error) throw error;
+        const ids = Array.isArray(data) ? data.map(row => row.teacher_id) : [];
+        setAssignedPiketTeacherIds(ids);
+        setSelectedPiketTeacherIds(ids);
+      }
+    } catch (loadError) {
+      setDutyError(loadError instanceof Error ? loadError.message : "Data piket dan pemantauan absensi gagal dimuat.");
+    } finally {
+      setDutyLoading(false);
+    }
+  }, [canAccessDutyTools, canManageAttendance, piketDate]);
+
+  async function savePiketAssignments() {
+    if (!canManageAttendance) return;
+    if (!window.confirm(`Simpan jadwal piket ${selectedPiketTeacherIds.length} guru untuk ${piketDate}? Penugasan terpilih yang sudah ada akan disesuaikan.`)) return;
+    setDutySaving(true);
+    setDutyError("");
+    setDutyNotice("");
+    try {
+      const selectedIds = [...new Set(selectedPiketTeacherIds)];
+      const addedIds = selectedIds.filter(id => !assignedPiketTeacherIds.includes(id));
+      const removedIds = assignedPiketTeacherIds.filter(id => !selectedIds.includes(id));
+      if (addedIds.length) {
+        const { error } = await supabase.from("attendance_duty_assignments").upsert(
+          addedIds.map(teacher_id => ({ school_date: piketDate, teacher_id, assigned_by: currentUser?.id ?? null })),
+          { onConflict: "school_date,teacher_id" },
+        );
+        if (error) throw error;
+      }
+      for (const teacherId of removedIds) {
+        const { error } = await supabase.from("attendance_duty_assignments")
+          .delete().eq("school_date", piketDate).eq("teacher_id", teacherId);
+        if (error) throw error;
+      }
+      setAssignedPiketTeacherIds(selectedIds);
+      setDutyNotice("Jadwal piket guru berhasil disimpan.");
+    } catch (saveError) {
+      setDutyError(saveError instanceof Error ? saveError.message : "Jadwal piket gagal disimpan.");
+    } finally {
+      setDutySaving(false);
+    }
+  }
+
+  async function createManualAttendanceEvent(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canAccessDutyTools || !manualPersonId || !manualReason.trim()) return;
+    setDutySaving(true);
+    setDutyError("");
+    setDutyNotice("");
+    try {
+      const { error } = await supabase.rpc("attendance_create_manual_event", {
+        p_school_date: today(),
+        p_person_type: manualPersonType,
+        p_person_id: manualPersonId,
+        p_event_type: manualPersonType === "siswa" ? "student_early_departure" : "staff_offsite_duty",
+        p_event_time: manualEventTime,
+        p_return_time: manualReturnTime || null,
+        p_reason: manualReason.trim(),
+      });
+      if (error) throw error;
+      setManualPersonId("");
+      setManualReason("");
+      setManualReturnTime("");
+      setDutyNotice("Pencatatan izin berhasil disimpan tanpa mengubah status scan QR.");
+      await loadDutyTools();
+    } catch (saveError) {
+      setDutyError(saveError instanceof Error ? saveError.message : "Pencatatan izin gagal disimpan.");
+    } finally {
+      setDutySaving(false);
+    }
+  }
+
+  async function markSelectedPeopleAbsent() {
+    const selected = missingAttendancePeople.filter(person =>
+      selectedMissingPeople.includes(`${person.person_type}:${person.person_id}`),
+    );
+    if (!canAccessDutyTools || !selected.length) return;
+    if (!window.confirm(`Tandai Alpa ${selected.length} orang terpilih untuk hari ini? Orang yang sudah memiliki catatan absensi tidak akan ditimpa.`)) return;
+    setDutySaving(true);
+    setDutyError("");
+    setDutyNotice("");
+    try {
+      const { data, error } = await supabase.rpc("attendance_mark_missing_absent", {
+        p_people: selected.map(person => ({ person_type: person.person_type, person_id: person.person_id })),
+      });
+      if (error) throw error;
+      const insertedCount = data && typeof data === "object" && "inserted_count" in data
+        ? Number(data.inserted_count) : 0;
+      setSelectedMissingPeople([]);
+      setDutyNotice(`${insertedCount} catatan Alpa ditambahkan. Catatan yang telah ada tetap dipertahankan.`);
+      await loadDutyTools();
+    } catch (saveError) {
+      setDutyError(saveError instanceof Error ? saveError.message : "Rekap Alpa gagal disimpan.");
+    } finally {
+      setDutySaving(false);
+    }
+  }
+
+  useEffect(() => {
+    if (role !== "guru") return;
+    let active = true;
+    void Promise.resolve(supabase.rpc("attendance_is_duty_manager", { p_school_date: today() }))
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) setDutyError(error.message);
+        else setIsDailyPiket(data === true);
+      })
+      .catch(error => {
+        if (active) setDutyError(error instanceof Error ? error.message : "Jadwal piket gagal diverifikasi.");
+      });
+    return () => { active = false; };
+  }, [role]);
+
+  useEffect(() => {
+    if (!canAccessDutyTools) return;
+    const timerId = window.setTimeout(() => { void loadDutyTools(); }, 0);
+    return () => window.clearTimeout(timerId);
+  }, [canAccessDutyTools, loadDutyTools]);
 
   useEffect(() => {
     if (!canManageAttendance) return;
@@ -3473,6 +3636,52 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
     {isTeacher && homeroomClassError && (
       <div className="attendance-alert error" role="alert"><XCircle size={17}/>{homeroomClassError}</div>
     )}
+    {canAccessDutyTools && (!canManageAttendance || adminCategory === "settings") && <section className="attendance-panel attendance-duty-tools">
+      <div className="attendance-panel-title"><div><h2>Petugas Piket & Pemantauan Hari Ini</h2><p>{isDailyPiket ? "Akun guru Anda ditugaskan sebagai petugas piket hari ini." : "Daftar dan pencatatan harian tidak mengubah validasi QR/geofencing."}</p></div><button type="button" className="attendance-secondary" onClick={()=>void loadDutyTools()} disabled={dutyLoading}>{dutyLoading?"Memuat...":"Segarkan"}</button></div>
+      {dutyError&&<div className="attendance-alert error" role="alert">{dutyError}</div>}
+      {dutyNotice&&<div className="attendance-alert success" role="status">{dutyNotice}</div>}
+      <div className="attendance-duty-section">
+        <div className="attendance-duty-heading"><div><strong>Belum Absen Hari Ini</strong><small>Siswa aktif dan guru yang memiliki jadwal mengajar hari ini, tidak termasuk tanggal libur.</small></div>
+          <label><input type="checkbox" checked={missingAttendancePeople.length>0&&missingAttendancePeople.every(person=>selectedMissingPeople.includes(`${person.person_type}:${person.person_id}`))} onChange={event=>setSelectedMissingPeople(event.target.checked?missingAttendancePeople.map(person=>`${person.person_type}:${person.person_id}`):[])}/> Pilih semua</label>
+        </div>
+        <div className="attendance-duty-list">
+          {missingAttendancePeople.map(person=>{
+            const key=`${person.person_type}:${person.person_id}`;
+            return <label key={key} className="attendance-duty-person">
+              <input type="checkbox" checked={selectedMissingPeople.includes(key)} onChange={event=>setSelectedMissingPeople(current=>event.target.checked?[...new Set([...current,key])]:current.filter(id=>id!==key))}/>
+              <span><strong>{person.person_name}</strong><small>{person.person_type==="siswa"?`${person.class_name??"Kelas belum terdata"} · Siswa`:`Guru · Mulai mengajar ${person.scheduled_start?.slice(0,5)??"sesuai jadwal"}`}</small></span>
+            </label>;
+          })}
+          {!missingAttendancePeople.length&&<p className="attendance-schedule-note">{dutyLoading?"Memuat daftar...":"Tidak ada siswa/guru terjadwal yang belum memiliki catatan absensi hari ini."}</p>}
+        </div>
+        <button type="button" className="attendance-primary" onClick={()=>void markSelectedPeopleAbsent()} disabled={dutySaving||!selectedMissingPeople.length}>
+          {dutySaving?"Menyimpan...":`Tandai Alpa Terpilih (${selectedMissingPeople.length})`}
+        </button>
+      </div>
+      <div className="attendance-duty-section">
+        <div className="attendance-duty-heading"><div><strong>Catat Pulang Cepat / Tugas Dinas Luar</strong><small>Catatan terpisah dari attendance_records; QR utama dan geofencing tetap berlaku.</small></div></div>
+        <form className="attendance-duty-form" onSubmit={event=>void createManualAttendanceEvent(event)}>
+          <label>Jenis catatan<select value={manualPersonType} onChange={event=>{setManualPersonType(event.target.value as PersonType);setManualPersonId("")}}>
+            <option value="siswa">Izin pulang cepat siswa</option><option value="guru_tendik">Tugas dinas luar guru/tendik</option>
+          </select></label>
+          <label>Nama<select required value={manualPersonId} onChange={event=>setManualPersonId(event.target.value)}>
+            <option value="">Pilih nama</option>{dutyRoster.filter(person=>person.person_type===manualPersonType).map(person=><option key={person.person_id} value={person.person_id}>{person.person_name}{person.class_name?` · ${person.class_name}`:""}</option>)}
+          </select></label>
+          <label>Waktu keluar<input required type="time" value={manualEventTime} onChange={event=>setManualEventTime(event.target.value)}/></label>
+          <label>Waktu kembali (opsional)<input type="time" value={manualReturnTime} onChange={event=>setManualReturnTime(event.target.value)}/></label>
+          <label className="wide">Alasan<textarea required minLength={3} maxLength={500} value={manualReason} onChange={event=>setManualReason(event.target.value)} rows={2}/></label>
+          <button type="submit" className="attendance-primary" disabled={dutySaving||!manualPersonId||manualReason.trim().length<3}>{dutySaving?"Menyimpan...":"Simpan catatan"}</button>
+        </form>
+        <div className="attendance-duty-list">
+          {manualEvents.map(item=><article className="attendance-duty-event" key={item.id}>
+            <strong>{item.person_name} · {item.event_type==="student_early_departure"?"Pulang cepat":"Tugas dinas luar"}</strong>
+            <small>{item.person_type==="siswa"?`${item.class_name??"Siswa"} · `:""}Keluar {item.event_time.slice(0,5)}{item.return_time?` · Kembali ${item.return_time.slice(0,5)}`:""}</small>
+            <span>{item.reason}</span>
+          </article>)}
+          {!manualEvents.length&&<p className="attendance-schedule-note">Belum ada catatan pulang cepat atau dinas luar hari ini.</p>}
+        </div>
+      </div>
+    </section>}
     {!canManageAttendance && <div className="attendance-stats">
       {summary.map((s, index) => <div className={`attendance-stat stat-${s.value}`} style={{"--stat-delay": `${index * 70}ms`} as React.CSSProperties} key={s.value}>
         <div className="attendance-stat-icon">{s.value === "hadir" ? <UserCheck size={19}/> : s.value === "sakit" ? <Stethoscope size={19}/> : <CalendarDays size={19}/>}</div>
@@ -3782,6 +3991,19 @@ export default function AbsensiDigital({ userRole = "", currentUser }: AbsensiDi
                 {!closure.syncedFromDataInduk && <button type="button" className="attendance-closure-remove" onClick={()=>void removeSchoolClosure(closure.school_date)}>Hapus</button>}
               </li>)}</ul>
             : <p className="attendance-schedule-note">Belum ada libur atau agenda Non-KBM. Akhir pekan otomatis dianggap bukan hari sekolah.</p>}
+        </div>
+        <div className="attendance-duty-section attendance-piket-schedule">
+          <div className="attendance-duty-heading"><div><strong>Penugasan Guru Piket</strong><small>Piket diberikan kepada akun guru per tanggal; tidak menambah role baru.</small></div>
+            <label>Tanggal<input type="date" value={piketDate} onChange={event=>setPiketDate(event.target.value)}/></label>
+          </div>
+          <div className="attendance-duty-list">
+            {attendanceTeachers.map(teacher=><label key={teacher.id} className="attendance-duty-person">
+              <input type="checkbox" checked={selectedPiketTeacherIds.includes(teacher.id)} onChange={event=>setSelectedPiketTeacherIds(current=>event.target.checked?[...new Set([...current,teacher.id])]:current.filter(id=>id!==teacher.id))}/>
+              <span><strong>{teacher.full_name}</strong><small>{teacher.nip}</small></span>
+            </label>)}
+            {!attendanceTeachers.length&&<p className="attendance-schedule-note">Data guru belum tersedia.</p>}
+          </div>
+          <button type="button" className="attendance-primary" disabled={dutySaving||dutyLoading} onClick={()=>void savePiketAssignments()}>{dutySaving?"Menyimpan...":"Simpan jadwal piket"}</button>
         </div>
       </details>}
       {canManageAttendance && <section className="attendance-staff-qr-settings">

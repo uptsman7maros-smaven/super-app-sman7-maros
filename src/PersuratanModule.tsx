@@ -630,6 +630,11 @@ function requestWantsPrincipalTte(request:LetterRequest) {
   return request.form_data?.request_tte_kepsek === true
 }
 
+function isGraduationSklTteRequest(request:LetterRequest) {
+  return request.form_data?.template_source === 'graduation_skl'
+    && requestWantsPrincipalTte(request)
+}
+
 type SignatureTextPoint = { node: Text; offset: number } | null
 type SignatureTextLayout = { text: string; points: SignatureTextPoint[] }
 type SignatureTextBudget = { remainingSteps: number; remainingText: number }
@@ -1563,6 +1568,8 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   const printPortalRef=useRef<HTMLDivElement>(null)
   const [selectedTemplate,setSelectedTemplate]=useState('')
   const [requestScope,setRequestScope]=useState<'all'|'mine'>('all')
+  const [approvalQueueFilter,setApprovalQueueFilter]=useState<'all'|'skl_tte'>('all')
+  const [selectedSklTteRequestIds,setSelectedSklTteRequestIds]=useState<string[]>([])
   const [requestData,setRequestData]=useState<LetterForm>({})
   const [requestTteKepsek,setRequestTteKepsek]=useState(false)
   const [selectedTteSlots,setSelectedTteSlots]=useState<number[]>([])
@@ -1903,6 +1910,83 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       await loadAll(true)
     }
     setBusy(false)
+  }
+  async function bulkApproveSklTteRequests(){
+    const selected=selectedSklTteRequests.filter(request=>['submitted','resubmitted','in_review'].includes(request.status))
+    if(!['kepala_tu','administrator'].includes(role??'')||!selected.length){
+      notify('Pilih antrean SKL yang menunggu persetujuan Kepala TU.')
+      return
+    }
+    if(!window.confirm(`Setujui ${selected.length} pengajuan SKL terpilih untuk diteruskan ke TTE Kepala Sekolah?`))return
+    setBusy(true)
+    setError('')
+    let completed=0
+    const failures:string[]=[]
+    try{
+      for(const request of selected){
+        const {error:reviewError}=await supabase.rpc('letter_review_request',{
+          p_request_id:request.id,
+          p_decision:'approved',
+          p_note:null,
+        })
+        if(reviewError){
+          failures.push(`${request.request_code}: ${reviewError.message}`)
+          continue
+        }
+        completed+=1
+        await auditLetter('Persetujuan massal SKL',`Pengajuan ${request.request_code} disetujui Kepala TU.`)
+      }
+      setSelectedSklTteRequestIds([])
+      if(failures.length)setError(failures.join(' · '))
+      notify(`${completed} pengajuan SKL disetujui${failures.length?`; ${failures.length} gagal`:''}.`)
+      await loadAll(true)
+    }finally{
+      setBusy(false)
+    }
+  }
+  async function bulkSignSklTteRequests(){
+    const selected=selectedSklTteRequests.filter(request=>request.status==='approved')
+    const signerName=String(schoolSettings?.principal_name||'').trim()
+    if(role!=='kepala_sekolah'||!selected.length){
+      notify('Pilih antrean SKL yang sudah disetujui Kepala TU.')
+      return
+    }
+    if(!signerName){
+      notify('Nama Kepala Sekolah belum tersedia pada Pengaturan Sekolah.')
+      return
+    }
+    if(!window.confirm(`Tandatangani TTE untuk ${selected.length} SKL terpilih? Setiap SKL akan menerima dokumen TTE dan QR verifikasi masing-masing.`))return
+    setBusy(true)
+    setError('')
+    let completed=0
+    const failures:string[]=[]
+    try{
+      for(const request of selected){
+        const document=getRequestTemplate(request)
+        if(!document){
+          failures.push(`${request.request_code}: pratinjau dokumen SKL tidak tersedia`)
+          continue
+        }
+        const {error:signError}=await supabase.rpc('letter_sign_skl_tte',{
+          p_request_id:request.id,
+          p_signer_name:signerName,
+          p_signer_nip:String(schoolSettings?.principal_nip||'').trim()||null,
+          p_tte_html_snapshot:document.html,
+        })
+        if(signError){
+          failures.push(`${request.request_code}: ${signError.message}`)
+          continue
+        }
+        completed+=1
+        await auditLetter('TTE massal SKL',`SKL ${request.request_code} ditandatangani Kepala Sekolah.`)
+      }
+      setSelectedSklTteRequestIds([])
+      if(failures.length)setError(failures.join(' · '))
+      notify(`${completed} SKL ditandatangani${failures.length?`; ${failures.length} gagal`:''}.`)
+      await loadAll(true,true)
+    }finally{
+      setBusy(false)
+    }
   }
   function openIssue(request:LetterRequest){
     const year=new Date().getFullYear()
@@ -2498,7 +2582,28 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
     const q=search.toLowerCase()
     return !q||[r.request_code,r.subject,r.requester_name,r.status].some(v=>String(v||'').toLowerCase().includes(q))
   }),[requests,search])
-  const ownRequests=useMemo(()=>requests.filter(request=>request.requester_id===session?.user.id),[requests,session?.user.id])
+  const approvalRequests=useMemo(()=>visibleRequests.filter(request=>{
+    if(!['submitted','resubmitted','in_review','approved'].includes(request.status)||isFinalNoNumberApproval(request))return false
+    if(role!=='kepala_sekolah'||request.status!=='approved')return true
+    return Boolean(request.letter_templates?.requires_principal_approval)
+      &&!request.letter_approvals?.some(approval=>approval.approver_role==='kepala_sekolah'&&approval.decision==='approved')
+  }),[role,visibleRequests])
+  const sklTteApprovalRequests=visibleRequests.filter(request=>{
+    if(!isGraduationSklTteRequest(request))return false
+    if(role==='kepala_sekolah'){
+      return request.status==='approved'
+        &&Boolean(request.letter_approvals?.some(approval=>
+          ['kepala_tu','staf_tu','administrator'].includes(approval.approver_role)
+          &&approval.decision==='approved'))
+    }
+    return ['kepala_tu','administrator'].includes(role??'')
+      &&['submitted','resubmitted','in_review'].includes(request.status)
+  })
+  const displayedApprovalRequests=approvalQueueFilter==='skl_tte'?sklTteApprovalRequests:approvalRequests
+  const selectedSklTteRequests=sklTteApprovalRequests.filter(request=>selectedSklTteRequestIds.includes(request.id))
+  const allDisplayedSklTteSelected=displayedApprovalRequests.length>0
+    &&displayedApprovalRequests.every(request=>selectedSklTteRequestIds.includes(request.id))
+  const ownRequests=useMemo(()=>requests.filter(request=>request.requester_id===sessionUserId),[requests,sessionUserId])
   const ownVisibleRequests=useMemo(()=>visibleRequests.filter(request=>request.requester_id===sessionUserId),[sessionUserId,visibleRequests])
   const selectedTemplateRecord=templates.find(template=>template.id===selectedTemplate)
   const issueTemplate=issueRequest?templates.find(template=>template.id===issueRequest.template_id):undefined
@@ -2728,12 +2833,22 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
           </div>}
           <RequestTable rows={role==='administrator'&&requestScope==='mine'?ownVisibleRequests:role==='pemohon'||role==='guru_staf'?ownVisibleRequests:visibleRequests} onSubmit={submitRequest} onReview={review} onIssue={openIssue} onPrint={printLetter} onPreview={openPreview} onEdit={editRequest} ownerId={session.user.id} role={role} now={expiryClock}/>
         </DataPanel>}
-        {page==='approvals'&&<DataPanel title="Pemeriksaan dan persetujuan" subtitle="Tinjau pengajuan yang menunggu keputusan administratif." search={search} setSearch={setSearch}><RequestTable rows={visibleRequests.filter(request=>{
-          if(!['submitted','resubmitted','in_review','approved'].includes(request.status)||isFinalNoNumberApproval(request))return false
-          if(role!=='kepala_sekolah'||request.status!=='approved')return true
-          return Boolean(request.letter_templates?.requires_principal_approval)
-            &&!request.letter_approvals?.some(approval=>approval.approver_role==='kepala_sekolah'&&approval.decision==='approved')
-        })} onSubmit={submitRequest} onReview={review} onIssue={openIssue} onPreview={openPreview} onPrint={printLetter} ownerId={session.user.id} role={role} now={expiryClock}/></DataPanel>}
+        {page==='approvals'&&<DataPanel title="Pemeriksaan dan persetujuan" subtitle="Tinjau pengajuan yang menunggu keputusan administratif." search={search} setSearch={setSearch}>
+          <div className="request-scope-tabs" role="group" aria-label="Filter antrean persetujuan">
+            <button type="button" className={approvalQueueFilter==='all'?'active':''} onClick={()=>{setApprovalQueueFilter('all');setSelectedSklTteRequestIds([])}}>Semua persetujuan</button>
+            <button type="button" className={approvalQueueFilter==='skl_tte'?'active':''} onClick={()=>{setApprovalQueueFilter('skl_tte');setSelectedSklTteRequestIds([])}}>Antrean TTE SKL ({sklTteApprovalRequests.length})</button>
+          </div>
+          {approvalQueueFilter==='skl_tte'&&<div className="request-scope-tabs" role="group" aria-label="Aksi massal TTE SKL">
+            <label><input type="checkbox" checked={allDisplayedSklTteSelected} onChange={event=>setSelectedSklTteRequestIds(event.target.checked?displayedApprovalRequests.map(request=>request.id):[])}/> Pilih semua antrean</label>
+            {['kepala_tu','administrator'].includes(role??'')&&<button type="button" className="primary" disabled={busy||!selectedSklTteRequests.length} onClick={()=>void bulkApproveSklTteRequests()}>Setujui SKL Terpilih ({selectedSklTteRequests.length})</button>}
+            {role==='kepala_sekolah'&&<button type="button" className="primary" disabled={busy||!selectedSklTteRequests.length} onClick={()=>void bulkSignSklTteRequests()}>TTE SKL Terpilih ({selectedSklTteRequests.length})</button>}
+          </div>}
+          <RequestTable rows={displayedApprovalRequests} onSubmit={submitRequest} onReview={review} onIssue={openIssue} onPreview={openPreview} onPrint={printLetter} ownerId={session.user.id} role={role} now={expiryClock}
+            selection={approvalQueueFilter==='skl_tte'?{
+              selectedIds:selectedSklTteRequestIds,
+              onToggle:id=>setSelectedSklTteRequestIds(current=>current.includes(id)?current.filter(value=>value!==id):[...current,id]),
+            }:undefined}/>
+        </DataPanel>}
         {page==='issued'&&<DataPanel title="Surat terbit" subtitle="Dokumen yang telah memperoleh nomor atau disetujui tanpa nomor." search={search} setSearch={setSearch}><RequestTable rows={roleScopedRequests.filter(r=>r.status==='issued'||isFinalNoNumberApproval(r))} onSubmit={submitRequest} onReview={review} onIssue={openIssue} onPrint={printLetter} onPreview={openPreview} ownerId={session.user.id} role={role} now={expiryClock}/></DataPanel>}
         {page==='archive'&&<DataPanel title="Arsip digital" subtitle="Arsip surat terbit dan dokumen administrasi." search={search} setSearch={setSearch}><RequestTable rows={roleScopedRequests.filter(r=>['issued','archived'].includes(r.status)||isFinalNoNumberApproval(r))} onSubmit={submitRequest} onReview={review} onIssue={openIssue} onPrint={printLetter} onPreview={openPreview} ownerId={session.user.id} role={role} now={expiryClock}/></DataPanel>}
         {page==='templates'&&<div className="panel"><div className="panel-head"><div><h3>{canManageTemplates?'Manajemen format surat':'Format surat tersedia'}</h3><p>{canManageTemplates?'Kelola, impor, dan atur template dinamis yang digunakan pada pengajuan.':'Format aktif yang dapat dipilih saat membuat pengajuan.'}</p></div>{canManageTemplates&&<button className="primary" onClick={openNewTemplate}><Upload size={17}/> Upload & Buat Format Surat</button>}</div><div className="template-grid">{(canManageTemplates?templates:activeTemplates.filter(template=>canUseAllTemplates||template.available_to_teacher!==false)).map(template=><div className={`template-card${template.is_active===false?' is-inactive':''}`} key={template.id}><div className="template-icon"><FileText/></div><h4>{template.name}</h4><p>{template.description||'Format surat sekolah'}</p><span className="soft-tag">{template.category?.name||'Umum'}</span><div className="template-access-tags"><span className={`soft-tag${template.available_to_teacher===false?' is-restricted':''}`}>{template.available_to_teacher===false?'Khusus TU & Administrator':'Guru / Staf diizinkan'}</span>{template.hide_requester_identity&&<span className="soft-tag">Tanpa identitas pengaju</span>}</div>{canManageTemplates&&<div className="template-actions"><button type="button" className="secondary" onClick={()=>editTemplate(template)}><Pencil size={14}/> Edit</button><button type="button" className="secondary" onClick={()=>duplicateTemplate(template)}><Copy size={14}/> Duplikat</button>{template.is_active!==false?<button type="button" className="template-disable" onClick={()=>void deactivateTemplate(template)}><Trash2 size={14}/> Nonaktifkan</button>:<button type="button" className="secondary" onClick={()=>void activateTemplate(template)}><Check size={14}/> Aktifkan</button>}</div>}</div>)}</div>{!templates.length&&<div className="table-empty"><FileText size={25}/><b>Belum ada template di database</b><span>Administrator atau Operator dapat mengunggah format DOCX/PDF.</span></div>}</div>}
@@ -2954,7 +3069,7 @@ function DataPanel({title,subtitle,search,setSearch,action,actionLabel,children}
   title:string; subtitle:string; search:string; setSearch:(value:string)=>void;
   action?:()=>void; actionLabel?:string; children:ReactNode;
 }){return <div className="panel"><div className="panel-head"><div><h3>{title}</h3><p>{subtitle}</p></div>{action&&<button className="primary" onClick={action}><Plus size={17}/>{actionLabel}</button>}</div><div className="toolbar"><div className="search-box"><Search size={17}/><input placeholder="Cari nomor, perihal, atau pemohon..." value={search} onChange={e=>setSearch(e.target.value)}/></div></div>{children}</div>}
-function RequestTable({rows,onSubmit,onReview,onIssue,onPrint,onPreview,onEdit,ownerId,role,now}: {
+function RequestTable({rows,onSubmit,onReview,onIssue,onPrint,onPreview,onEdit,ownerId,role,now,selection}: {
   rows:LetterRequest[];
   onSubmit:(id:string)=>void;
   onReview:(request:LetterRequest)=>void;
@@ -2965,9 +3080,10 @@ function RequestTable({rows,onSubmit,onReview,onIssue,onPrint,onPreview,onEdit,o
   ownerId:string;
   role:LetterRole|null;
   now:number;
+  selection?:{selectedIds:string[];onToggle:(id:string)=>void};
 }){
  if(!rows.length)return <div className="table-empty"><Files size={25}/><b>Belum ada data pengajuan</b><span>Data akan muncul setelah pengguna membuat pengajuan surat.</span></div>
- return <div className="table-wrap"><table><thead><tr><th>Pengajuan</th><th>Pemohon</th><th>Tanggal</th><th>Status</th><th>Aksi</th></tr></thead><tbody>{rows.map(request=>{
+ return <div className="table-wrap"><table><thead><tr>{selection&&<th>Pilih</th>}<th>Pengajuan</th><th>Pemohon</th><th>Tanggal</th><th>Status</th><th>Aksi</th></tr></thead><tbody>{rows.map(request=>{
    const isOwner=request.requester_id===ownerId
    const principalApprovalComplete=!request.letter_templates?.requires_principal_approval
      ||Boolean(request.letter_approvals?.some(approval=>approval.approver_role==='kepala_sekolah'&&approval.decision==='approved'))
@@ -2975,7 +3091,7 @@ function RequestTable({rows,onSubmit,onReview,onIssue,onPrint,onPreview,onEdit,o
      ||(role==='kepala_sekolah'&&request.status==='approved'&&request.letter_templates?.requires_principal_approval)
    const canIssue=request.status==='approved'&&request.letter_templates?.requires_number!==false&&principalApprovalComplete&&['kepala_tu','staf_tu','administrator'].includes(role??'')
       &&(!requestWantsPrincipalTte(request)||role!=='staf_tu')
-   return <tr key={request.id}><td><b>{request.subject}</b><small>{request.request_code}</small>{requestWantsPrincipalTte(request)&&<span className="soft-tag tte-request-badge">Diminta TTE Kepsek</span>}</td><td>{request.requester_name}<small>{request.requester_position||'—'}</small></td><td>{new Date(request.created_at).toLocaleDateString('id-ID')}</td><td><span className={`status status-${request.status}`}>{statusLabels[request.status]}</span>{request.admin_note&&<small className="request-admin-note">{request.admin_note}</small>}{isOwner&&<ExpiryReminder request={request} now={now}/>}</td><td><div className="row-actions">
+   return <tr key={request.id}>{selection&&<td><input type="checkbox" checked={selection.selectedIds.includes(request.id)} onChange={()=>selection.onToggle(request.id)} aria-label={`Pilih ${request.request_code}`}/></td>}<td><b>{request.subject}</b><small>{request.request_code}</small>{requestWantsPrincipalTte(request)&&<span className="soft-tag tte-request-badge">Diminta TTE Kepsek</span>}</td><td>{request.requester_name}<small>{request.requester_position||'—'}</small></td><td>{new Date(request.created_at).toLocaleDateString('id-ID')}</td><td><span className={`status status-${request.status}`}>{statusLabels[request.status]}</span>{request.admin_note&&<small className="request-admin-note">{request.admin_note}</small>}{isOwner&&<ExpiryReminder request={request} now={now}/>}</td><td><div className="row-actions">
      {onPreview&&<button type="button" title="Lihat surat" aria-label="Lihat surat" onClick={()=>onPreview(request)}><Eye size={16}/></button>}
      {isOwner&&role!=='pemohon'&&['draft','revision'].includes(request.status)&&onEdit&&<button type="button" title="Edit draft" aria-label="Edit draft" onClick={()=>onEdit(request)}><Pencil size={16}/></button>}
      {isOwner&&role!=='pemohon'&&['draft','revision'].includes(request.status)&&<button type="button" title="Kirim pengajuan" aria-label="Kirim pengajuan" onClick={()=>onSubmit(request.id)}><Send size={16}/></button>}

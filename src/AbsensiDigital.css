@@ -335,3 +335,27 @@
   .attendance-print-header h1 { margin:0 0 2mm; font-size:16px; }
   .attendance-print-header p { margin:0; font-size:11px; }
 }
+.attendance-duty-tools { display:grid; gap:18px; }
+.attendance-duty-tools>.attendance-panel-title { margin-bottom:0; }
+.attendance-duty-section { display:grid; gap:12px; padding:16px; border:1px solid #e8eaf2; border-radius:14px; background:#fff; }
+.attendance-duty-heading { display:flex; align-items:center; justify-content:space-between; gap:14px; }
+.attendance-duty-heading>div { display:grid; gap:5px; }
+.attendance-duty-heading small,.attendance-duty-person small,.attendance-duty-event small { color:#73778e; font-size:12px; }
+.attendance-duty-heading>label { display:grid; gap:6px; font-size:12px; }
+.attendance-duty-heading input[type="date"] { border:1px solid #dfe2ed; border-radius:8px; padding:8px; }
+.attendance-duty-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; max-height:320px; overflow:auto; }
+.attendance-duty-person { display:flex; align-items:flex-start; gap:9px; min-width:0; padding:10px; border:1px solid #e9eaf1; border-radius:10px; cursor:pointer; }
+.attendance-duty-person>span { display:grid; gap:4px; min-width:0; }
+.attendance-duty-person strong,.attendance-duty-event strong { overflow-wrap:anywhere; }
+.attendance-duty-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.attendance-duty-form label { display:grid; gap:6px; font-size:12px; font-weight:700; }
+.attendance-duty-form input,.attendance-duty-form select,.attendance-duty-form textarea { width:100%; box-sizing:border-box; border:1px solid #dfe2ed; border-radius:8px; padding:9px; font:inherit; }
+.attendance-duty-form .wide { grid-column:1/-1; }
+.attendance-duty-form button { justify-self:start; }
+.attendance-duty-event { display:grid; gap:5px; padding:10px; border:1px solid #e9eaf1; border-radius:10px; overflow-wrap:anywhere; }
+.attendance-piket-schedule { margin-top:18px; }
+@media(max-width:640px) {
+  .attendance-duty-heading { align-items:flex-start; flex-direction:column; }
+  .attendance-duty-list,.attendance-duty-form { grid-template-columns:1fr; }
+  .attendance-duty-form .wide { grid-column:auto; }
+}

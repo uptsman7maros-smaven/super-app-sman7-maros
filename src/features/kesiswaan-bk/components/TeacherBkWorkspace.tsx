@@ -43,16 +43,23 @@ type Props = {
   students: StudentOption[];
   homeroomClassIds: string[];
   onOpenProfile: (student: StudentOption) => void;
+  onScheduleConsultation?: (student: StudentOption, topic: string) => void;
   onOpenParentLetter?: (student: StudentOption, context: string) => void;
   onPendingReferralCountChange?: (count: number) => void;
 };
 
 const REFERRAL_STATUSES: TeacherReferralStatus[] = [
   "Menunggu Tinjauan",
-  "Diproses BK",
   "Jadwal Konsultasi Dibuat",
+  "Diproses BK",
   "Selesai",
 ];
+const referralStatusLabels: Record<TeacherReferralStatus, string> = {
+  "Menunggu Tinjauan": "Baru",
+  "Jadwal Konsultasi Dibuat": "Dijadwalkan",
+  "Diproses BK": "Ditindaklanjuti",
+  "Selesai": "Selesai",
+};
 const CATEGORIES = ["Akademik", "Kehadiran", "Perilaku/Kedisiplinan", "Sosial-Emosional"];
 const PRIORITIES = ["Rendah", "Sedang", "Tinggi"];
 const APPRECIATION_CATEGORIES = ["Kedisiplinan", "Empati", "Keaktifan", "Prestasi Sikap"];
@@ -110,6 +117,7 @@ export default function TeacherBkWorkspace({
   students,
   homeroomClassIds,
   onOpenProfile,
+  onScheduleConsultation,
   onOpenParentLetter,
   onPendingReferralCountChange,
 }: Props) {
@@ -475,12 +483,12 @@ export default function TeacherBkWorkspace({
         const studentVisits = homeVisits.filter(item => item.student_id === referral.student_id);
         return <article className="kb-teacher-card" key={referral.id}>
           <div className="kb-teacher-card-head"><div><strong>{student?.full_name ?? "Siswa"}</strong><small>{student?.class_name ?? "Kelas tidak tersedia"} · {referral.category} · Prioritas {referral.priority}</small></div>
-            <span className="kb-teacher-status">{referral.status}</span></div>
+            <span className="kb-teacher-status">{referralStatusLabels[referral.status]}</span></div>
           <p>{referral.description}</p>
           <label>Status progres<select value={draft.status} onChange={event => setDrafts(current => ({
             ...current,
             [referral.id]: { ...draft, status: event.target.value as TeacherReferralStatus },
-          }))}>{REFERRAL_STATUSES.map(status => <option key={status}>{status}</option>)}</select></label>
+          }))}>{REFERRAL_STATUSES.map(status => <option key={status} value={status}>{referralStatusLabels[status]}</option>)}</select></label>
           <label>Umpan balik non-rahasia / strategi di kelas<textarea rows={3} maxLength={4000} value={draft.feedback} onChange={event => setDrafts(current => ({
             ...current,
             [referral.id]: { ...draft, feedback: event.target.value },
@@ -503,6 +511,7 @@ export default function TeacherBkWorkspace({
           </div>
           <div className="kb-actions">
             <button className="kb-mini" type="button" onClick={() => student && onOpenProfile(student)}>Buka profil</button>
+            {student&&onScheduleConsultation&&<button className="kb-mini" type="button" onClick={()=>onScheduleConsultation(student,referral.description||referral.category)}>Jadwalkan sesi</button>}
             <button className="kb-primary" type="button" disabled={saving} onClick={() => void runSave(async () => {
               await updateTeacherReferral(referral.id, {
                 status: draft.status,

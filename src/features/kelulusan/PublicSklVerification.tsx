@@ -7,10 +7,12 @@ import "./kelulusan.css";
 type VerificationResult = {
   valid: boolean;
   student_name?: string;
-  nisn?: string;
+  nisn_masked?: string | null;
   skl_number?: string;
   status?: string;
   skl_issue_date?: string | null;
+  tte_status?: "BELUM_DIMINTA" | "MENUNGGU_TTE" | "SUDAH_DITANDATANGANI" | "GAGAL" | null;
+  school_name?: string;
 };
 
 function isVerificationResult(value: unknown): value is VerificationResult {
@@ -44,7 +46,7 @@ export default function PublicSklVerification({ token }: { token: string }) {
       <header className="graduation-hero">
         <span className="graduation-eyebrow"><ShieldCheck size={15} /> VERIFIKASI DOKUMEN</span>
         <h1>Keaslian SKL</h1>
-        <p>UPT SMA Negeri 7 Maros</p>
+        <p>{result?.school_name || "UPT SMA Negeri 7 Maros"}</p>
       </header>
       <section className="graduation-panel" aria-live="polite">
         {error ? <div className="graduation-alert" role="alert">{error}</div>
@@ -54,10 +56,17 @@ export default function PublicSklVerification({ token }: { token: string }) {
                 <h2 className="graduation-verification-valid"><ShieldCheck size={21} /> Dokumen terverifikasi</h2>
                 <dl className="graduation-verification-list">
                   <div><dt>Nama</dt><dd>{result.student_name || "—"}</dd></div>
-                  <div><dt>NISN</dt><dd>{result.nisn || "—"}</dd></div>
+                  <div><dt>NISN</dt><dd>{result.nisn_masked || "—"}</dd></div>
                   <div><dt>Nomor SKL</dt><dd>{result.skl_number || "—"}</dd></div>
                   <div><dt>Status</dt><dd>{result.status || "—"}</dd></div>
                   <div><dt>Tanggal terbit</dt><dd>{formatIndonesianDate(result.skl_issue_date)}</dd></div>
+                  <div><dt>Status TTE</dt><dd>{result.tte_status === "SUDAH_DITANDATANGANI"
+                    ? "Ditandatangani elektronik"
+                    : result.tte_status === "MENUNGGU_TTE"
+                      ? "Menunggu tanda tangan elektronik"
+                      : result.tte_status === "GAGAL"
+                        ? "Tanda tangan elektronik gagal"
+                        : "Belum diminta"}</dd></div>
                 </dl>
               </>
             ) : <div className="graduation-alert" role="status">Dokumen tidak valid atau belum diterbitkan.</div>}
