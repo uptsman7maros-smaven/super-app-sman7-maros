@@ -12,6 +12,7 @@ type GuestAccount = {
 
 type GuestIncomingLetter = {
   id: string;
+  tracking_token: string;
   external_number: string;
   sender: string;
   subject: string;
@@ -29,6 +30,7 @@ type GuestDisposition = {
   follow_up_note: string | null;
   created_at: string;
 };
+type GuestTrackingStatus = { status: string; received_at: string | null };
 
 const letterNatures = ["Biasa", "Segera", "Sangat Segera", "Rahasia", "Sangat Rahasia"];
 const productionAppUrl = "https://super-app-sman7-maros.vercel.app/";
@@ -119,6 +121,69 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function GuestTrackingLookup() {
+  const [token, setToken] = useState("");
+  const [trackingStatus, setTrackingStatus] = useState<GuestTrackingStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function checkStatus(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setTrackingStatus(null);
+    try {
+      const cleanToken = token.trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cleanToken)) {
+        throw new Error("Kode resi tidak valid.");
+      }
+      const { data, error: queryError } = await supabase.rpc("guest_track_letter", {
+        p_tracking_token: cleanToken,
+      });
+      if (queryError) throw queryError;
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row || typeof row.status !== "string") {
+        throw new Error("Data resi tidak ditemukan.");
+      }
+      setTrackingStatus({
+        status: row.status,
+        received_at: typeof row.received_at === "string" ? row.received_at : null,
+      });
+    } catch (lookupError) {
+      setError(errorMessage(lookupError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="guest-access-card" aria-labelledby="guest-tracking-title">
+      <header>
+        <span className="guest-access-eyebrow">PELACAKAN SURAT</span>
+        <h2 id="guest-tracking-title">Cek status dengan kode resi</h2>
+        <p>Pelacakan hanya menampilkan status proses dan waktu surat diterima.</p>
+      </header>
+      <form className="guest-access-form" onSubmit={(event) => void checkStatus(event)}>
+        <label>Kode resi
+          <input required value={token} onChange={(event) => setToken(event.target.value)} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+        </label>
+        <button className="guest-access-submit" type="submit" disabled={busy}>
+          {busy ? "Memeriksa..." : "Cek Status"}
+        </button>
+      </form>
+      {error && <p className="guest-access-error" role="alert">{error}</p>}
+      {trackingStatus && (
+        <p className="guest-access-message" role="status">
+          Status: {trackingStatus.status.replaceAll("_", " ")}
+          {trackingStatus.received_at
+            ? ` · Diterima ${new Date(trackingStatus.received_at).toLocaleString("id-ID")}`
+            : ""}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function GuestAccountAccess() {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [fullName, setFullName] = useState("");
@@ -175,69 +240,72 @@ export function GuestAccountAccess() {
   }
 
   return (
-    <section className="guest-access-card" aria-labelledby="guest-access-title">
-      <GuestEmailConfirmationNotice
-        onContinue={() => setMode("login")}
-        continueLabel="Lanjut masuk Portal Tamu"
-      />
-      <header>
-        <span className="guest-access-eyebrow">LAYANAN SURAT TAMU</span>
-        <h1 id="guest-access-title">{mode === "register" ? "Daftar Akun Tamu" : "Login Akun Tamu"}</h1>
-        <p>Akun ini hanya dapat mengirim dan melihat surat serta lembar disposisi milik sendiri.</p>
-      </header>
-      <div className="guest-access-switch" aria-label="Pilih tindakan akun tamu">
-        <button type="button" aria-pressed={mode === "login"} onClick={() => { setMode("login"); setError(""); setMessage(""); }}>
-          Login
-        </button>
-        <button type="button" aria-pressed={mode === "register"} onClick={() => { setMode("register"); setError(""); setMessage(""); }}>
-          Daftar
-        </button>
-      </div>
-      <form className="guest-access-form" onSubmit={(event) => void submit(event)}>
-        {mode === "register" && (
+    <>
+      <section className="guest-access-card" aria-labelledby="guest-access-title">
+        <GuestEmailConfirmationNotice
+          onContinue={() => setMode("login")}
+          continueLabel="Lanjut masuk Portal Tamu"
+        />
+        <header>
+          <span className="guest-access-eyebrow">LAYANAN SURAT TAMU</span>
+          <h1 id="guest-access-title">{mode === "register" ? "Daftar Akun Tamu" : "Login Akun Tamu"}</h1>
+          <p>Akun ini hanya dapat mengirim dan melihat surat serta lembar disposisi milik sendiri.</p>
+        </header>
+        <div className="guest-access-switch" aria-label="Pilih tindakan akun tamu">
+          <button type="button" aria-pressed={mode === "login"} onClick={() => { setMode("login"); setError(""); setMessage(""); }}>
+            Login
+          </button>
+          <button type="button" aria-pressed={mode === "register"} onClick={() => { setMode("register"); setError(""); setMessage(""); }}>
+            Daftar
+          </button>
+        </div>
+        <form className="guest-access-form" onSubmit={(event) => void submit(event)}>
+          {mode === "register" && (
+            <label>
+              Nama lengkap
+              <input
+                autoComplete="name"
+                maxLength={150}
+                minLength={2}
+                required
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+              />
+            </label>
+          )}
           <label>
-            Nama lengkap
+            Email
             <input
-              autoComplete="name"
-              maxLength={150}
-              minLength={2}
+              autoComplete="email"
+              type="email"
               required
-              value={fullName}
-              onChange={(event) => setFullName(event.target.value)}
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
             />
           </label>
-        )}
-        <label>
-          Email
-          <input
-            autoComplete="email"
-            type="email"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-          />
-        </label>
-        <label>
-          Password
-          <input
-            autoComplete={mode === "register" ? "new-password" : "current-password"}
-            type="password"
-            minLength={8}
-            required
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-        </label>
-        {error && <p className="guest-access-error" role="alert">{error}</p>}
-        {message && <p className="guest-access-message" role="status">{message}</p>}
-        <button className="guest-access-submit" type="submit" disabled={busy}>
-          {busy ? "Memproses..." : mode === "register" ? "Daftar Akun Tamu" : "Login sebagai Tamu"}
-        </button>
-      </form>
-      <p className="guest-access-footnote">
-        Akun kedaluwarsa otomatis sesuai durasi yang ditetapkan Administrator. Surat yang telah dikirim tetap tersedia bagi petugas sekolah untuk diproses.
-      </p>
-    </section>
+          <label>
+            Password
+            <input
+              autoComplete={mode === "register" ? "new-password" : "current-password"}
+              type="password"
+              minLength={8}
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </label>
+          {error && <p className="guest-access-error" role="alert">{error}</p>}
+          {message && <p className="guest-access-message" role="status">{message}</p>}
+          <button className="guest-access-submit" type="submit" disabled={busy}>
+            {busy ? "Memproses..." : mode === "register" ? "Daftar Akun Tamu" : "Login sebagai Tamu"}
+          </button>
+        </form>
+        <p className="guest-access-footnote">
+          Akun kedaluwarsa otomatis sesuai durasi yang ditetapkan Administrator. Surat yang telah dikirim tetap tersedia bagi petugas sekolah untuk diproses.
+        </p>
+      </section>
+      <GuestTrackingLookup />
+    </>
   );
 }
 
@@ -283,7 +351,7 @@ export function GuestServicePortal({
       const [incomingResult, dispositionResult] = await Promise.all([
         supabase
           .from("letter_incoming")
-          .select("id,external_number,sender,subject,letter_date,received_date,letter_nature,follow_up_status")
+          .select("id,tracking_token,external_number,sender,subject,letter_date,received_date,letter_nature,follow_up_status")
           .eq("created_by", userId)
           .order("created_at", { ascending: false }),
         supabase
@@ -465,6 +533,7 @@ export function GuestServicePortal({
                         <div><dt>Tanggal surat</dt><dd>{letter.letter_date || "—"}</dd></div>
                         <div><dt>Sifat surat</dt><dd>{letter.letter_nature}</dd></div>
                         <div><dt>Tanggal diterima</dt><dd>{letter.received_date}</dd></div>
+                        <div><dt>Kode resi (simpan untuk pelacakan)</dt><dd><code>{letter.tracking_token}</code></dd></div>
                       </dl>
                       {disposition && (
                         <div className="guest-service-disposition">

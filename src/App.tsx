@@ -77,6 +77,7 @@ import Inventaris from "./InventarisDigital";
 import KeuanganDigital from "./KeuanganDigital";
 import PersuratanModule from "./PersuratanModule";
 import { GuestAccountAccess, GuestServicePortal } from "./features/guest/GuestAccess";
+import ParentPortal from "./features/parent/ParentPortal";
 import { SchoolProvider } from "./context/SchoolContext";
 import { useSchoolContext } from "./context/useSchoolContext";
 import { logAppActivity } from "./services/activityLogService";
@@ -677,6 +678,7 @@ const managedUserRoleOptions = [
   { value: "guru_bk", label: "Guru BK" },
   { value: "siswa", label: "Siswa" },
   { value: "tendik", label: "Tendik" },
+  { value: "orang_tua", label: "Orang Tua" },
 ];
 
 const roleLabels: Record<string, string> = {
@@ -694,6 +696,7 @@ const roleLabels: Record<string, string> = {
   tendik: "Tendik",
   pending: "Menunggu Aktivasi",
   bendahara: "Bendahara",
+  orang_tua: "Orang Tua",
 };
 
 type ManagedUserGroup = "teachers" | "staff" | "students";
@@ -899,6 +902,7 @@ const roleAccess: Record<string, string[]> = {
     "Persuratan",
     "Laporan & Analitik",
   ],
+  orang_tua: ["Dashboard"],
   wali_kelas: [
     "Dashboard",
     "Akademik",
@@ -1190,6 +1194,9 @@ function AppContent() {
   const [dashboardSummary, setDashboardSummary] = useState<DashboardFeed["summary"]>({
     unreadBkAlerts: null,
     openBkCases: null,
+    attendanceToday: null,
+    letterQueue: null,
+    overdueLibraryLoans: null,
   });
   const [dashboardFeedError, setDashboardFeedError] = useState("");
   const [dashboardFeedLoading, setDashboardFeedLoading] = useState(false);
@@ -1294,7 +1301,7 @@ useEffect(() => {
   if (!currentUser) {
     setDashboardNotifications([]);
     setDashboardActivities([]);
-    setDashboardSummary({ unreadBkAlerts: null, openBkCases: null });
+    setDashboardSummary({ unreadBkAlerts: null, openBkCases: null, attendanceToday: null, letterQueue: null, overdueLibraryLoans: null });
     setDashboardFeedError("");
     setDashboardFeedLoading(false);
     return;
@@ -3533,6 +3540,9 @@ if (currentUser.role === "tamu") {
     />
   );
 }
+if (currentUser.role === "orang_tua") {
+  return <ParentPortal currentUser={currentUser} />;
+}
 
 if (!isSuperAdmin && moduleEnabledOverrides[activePage] === false && activePage !== "Dashboard") {
   return (
@@ -3556,7 +3566,7 @@ if (activePage === "Absensi Digital") {
 }
 
 const moduleFullscreenComponents: Partial<Record<string, ReactNode>> = {
-  "Data Induk": <DataInduk userRole={currentUser.role} />,
+  "Data Induk": <DataInduk userRole={currentUser.role} userId={currentUser.id} />,
   "Perpustakaan": <Perpustakaan userRole={currentUser.role} userId={currentUser.id} username={currentUser.username} additionalRoles={currentUser.additional_roles} />,
   "Inventaris": <Inventaris userRole={currentUser.role} additionalRoles={currentUser.additional_roles} />,
   "Keuangan": <KeuanganDigital userRole={currentUser.role} />,
@@ -3903,6 +3913,8 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
                     ? "stats-grid stats-grid-student"
                     : currentUser.role === "guru_bk"
                       ? "stats-grid stats-grid-summary"
+                    : ["super_admin", "kepala_sekolah", "operator", "kepala_tata_usaha"].includes(currentUser.role)
+                      ? "stats-grid stats-grid-summary"
                     : showAttendanceAndLettersDashboard
                       ? "stats-grid stats-grid-summary"
                       : "stats-grid"}
@@ -3910,6 +3922,8 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
                     ? "Ringkasan kehadiran siswa"
                     : currentUser.role === "guru_bk"
                       ? "Ringkasan tindak lanjut BK"
+                      : ["super_admin", "kepala_sekolah", "operator", "kepala_tata_usaha"].includes(currentUser.role)
+                        ? "Ringkasan lintas modul"
                       : currentUser.role === "bendahara"
                         ? "Ringkasan persuratan"
                     : showAttendanceAndLettersDashboard
@@ -3935,6 +3949,41 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
                             trend: "Dalam pendampingan",
                             icon: HeartHandshake,
                             color: "purple",
+                          },
+                        ]
+                    : ["super_admin", "kepala_sekolah", "operator", "kepala_tata_usaha"].includes(currentUser.role)
+                      ? [
+                          {
+                            label: "Kehadiran Hari Ini",
+                            value: dashboardSummary.attendanceToday === null ? "—" : dashboardSummary.attendanceToday.toLocaleString("id-ID"),
+                            note: "Catatan kehadiran sekolah",
+                            trend: "Buka Absensi Digital",
+                            icon: CalendarCheck,
+                            color: "green",
+                          },
+                          {
+                            label: "Antrean Persuratan & TTE",
+                            value: dashboardSummary.letterQueue === null ? "—" : dashboardSummary.letterQueue.toLocaleString("id-ID"),
+                            note: "Pengajuan menunggu pemeriksaan",
+                            trend: "Buka Persuratan",
+                            icon: Mail,
+                            color: "orange",
+                          },
+                          {
+                            label: "Kasus BK Aktif",
+                            value: dashboardSummary.openBkCases === null ? "—" : dashboardSummary.openBkCases.toLocaleString("id-ID"),
+                            note: "Jumlah ringkasan kasus yang dapat diakses",
+                            trend: "Buka Bimbingan dan Konseling",
+                            icon: HeartHandshake,
+                            color: "purple",
+                          },
+                          {
+                            label: "Pinjaman Perpustakaan Terlambat",
+                            value: dashboardSummary.overdueLibraryLoans === null ? "—" : dashboardSummary.overdueLibraryLoans.toLocaleString("id-ID"),
+                            note: "Pinjaman aktif melewati jatuh tempo",
+                            trend: "Buka Perpustakaan",
+                            icon: BookOpen,
+                            color: "blue",
                           },
                         ]
                     : currentUser.role === "bendahara"
@@ -4051,7 +4100,7 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
     exit={{ opacity: 0, y: -5 }}
     transition={{ duration: 0.2 }}
   >
-    <DataInduk userRole={currentUser.role} />
+    <DataInduk userRole={currentUser.role} userId={currentUser.id} />
   </motion.div>
 ) : activePage === "Absensi Digital" ? (
         <motion.div key="absensi-digital" className="page-stack">

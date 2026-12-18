@@ -15,6 +15,7 @@ const allowedRoles = [
   "siswa",
   "tendik",
   "bendahara",
+  "orang_tua",
 ] as const;
 
 const validUsername = (value: unknown): value is string =>

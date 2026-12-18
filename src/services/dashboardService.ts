@@ -35,6 +35,9 @@ export type DashboardFeed = {
   summary: {
     unreadBkAlerts: number | null;
     openBkCases: number | null;
+    attendanceToday: number | null;
+    letterQueue: number | null;
+    overdueLibraryLoans: number | null;
   };
   errors: string[];
 };
@@ -90,6 +93,9 @@ export async function loadDashboardFeed(account: DashboardAccount): Promise<Dash
   const summary: DashboardFeed["summary"] = {
     unreadBkAlerts: null,
     openBkCases: null,
+    attendanceToday: null,
+    letterQueue: null,
+    overdueLibraryLoans: null,
   };
   const errors: string[] = [];
   const requestController = new AbortController();
@@ -209,8 +215,118 @@ export async function loadDashboardFeed(account: DashboardAccount): Promise<Dash
   const soon = addDays(today, 3);
   const actionableLetterStatuses = ["submitted", "resubmitted", "in_review"];
 
+  async function collectCount(
+    label: string,
+    query: PromiseLike<{ count: number | null; error: { message: string } | null }>,
+    assign: (count: number | null) => void,
+  ) {
+    try {
+      const result = await Promise.race([query, deadline]);
+      if (result.error) {
+        errors.push(`${label}: ${result.error.message}`);
+        return;
+      }
+      assign(result.count);
+    } catch (error) {
+      const message = deadlineExpired
+        ? "permintaan melewati batas waktu 20 detik"
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      errors.push(`${label}: ${message}`);
+    }
+  }
+
+  if (isSchoolManager) {
+    await Promise.all([
+      collectCount(
+        "Kehadiran hari ini",
+        supabase.from("attendance_records").select("id", { count: "exact", head: true }).eq("attendance_date", today).abortSignal(requestController.signal),
+        (count) => { summary.attendanceToday = count; },
+      ),
+      collectCount(
+        "Antrean persuratan",
+        supabase.from("letter_requests").select("id", { count: "exact", head: true }).in("status", actionableLetterStatuses).abortSignal(requestController.signal),
+        (count) => { summary.letterQueue = count; },
+      ),
+      collectCount(
+        "Pinjaman perpustakaan terlambat",
+        supabase.from("library_loans").select("id", { count: "exact", head: true }).is("returned_at", null).lt("due_at", today).abortSignal(requestController.signal),
+        (count) => { summary.overdueLibraryLoans = count; },
+      ),
+    ]);
+  }
+
+  if (["super_admin", "operator"].includes(account.role)) {
+    await collectCount(
+      "Kasus BK aktif",
+      supabase.from("kb_catatan_bk").select("id", { count: "exact", head: true }).neq("status_kasus", "Selesai").abortSignal(requestController.signal),
+      (count) => { summary.openBkCases = count; },
+    );
+  }
+
   if (account.role === "siswa") {
+    if (account.student_id) {
+      const { data: studentData, error: studentError } = await supabase
+        .from("students")
+        .select("nisn,birth_place,birth_date,parent_phone")
+        .eq("id", account.student_id)
+        .maybeSingle();
+      if (studentError) {
+        errors.push(`Kelengkapan profil siswa: ${studentError.message}`);
+      } else if (studentData) {
+        const missingFields = [
+          !studentData.nisn?.trim() ? "NISN" : "",
+          !studentData.birth_place?.trim() || !studentData.birth_date ? "Tempat/tanggal lahir" : "",
+          !studentData.parent_phone?.trim() ? "Nomor HP orang tua" : "",
+        ].filter(Boolean);
+        if (missingFields.length) {
+          addNotification(
+            "student-profile-completeness",
+            "Lengkapi profil untuk layanan sekolah",
+            `Data yang belum diisi: ${missingFields.join(", ")}.`,
+            "Data Induk",
+            "Pengaturan",
+            null,
+            false,
+          );
+        }
+      }
+    }
     if (account.class_id) {
+      const weekday = new Date(`${today}T12:00:00+08:00`).getDay();
+      const schoolWeekday = weekday === 0 ? 7 : weekday;
+      if (schoolWeekday >= 1 && schoolWeekday <= 5) {
+        const { data: activeYear, error: yearError } = await supabase
+          .from("academic_years")
+          .select("id")
+          .eq("is_active", true)
+          .maybeSingle();
+        if (yearError) {
+          errors.push(`Jadwal kelas: ${yearError.message}`);
+        } else if (activeYear?.id) {
+          await collectRows(
+            "Jadwal kelas hari ini",
+            supabase.from("academic_lesson_schedules")
+              .select("id,subject,start_time,end_time,room")
+              .eq("class_id", account.class_id)
+              .eq("academic_year_id", activeYear.id)
+              .eq("weekday", schoolWeekday)
+              .order("start_time")
+              .limit(12)
+              .abortSignal(requestController.signal),
+            (rows) => rows.forEach((row, index) => addNotification(
+              `student-schedule-${fieldText(row, "id", String(index))}`,
+              `${fieldText(row, "start_time").slice(0, 5)} · ${fieldText(row, "subject", "Pelajaran")}`,
+              `${fieldText(row, "end_time").slice(0, 5)}${fieldText(row, "room") ? ` · ${fieldText(row, "room")}` : ""}`,
+              "Akademik",
+              "Akademik",
+              today,
+              false,
+            )),
+          );
+        }
+      }
       await collectRows(
         "Tugas akademik",
         supabase.from("academic_records")
@@ -235,6 +351,43 @@ export async function loadDashboardFeed(account: DashboardAccount): Promise<Dash
     }
 
   } else if (account.role === "guru" && account.teacher_id) {
+    const weekday = new Date(`${today}T12:00:00+08:00`).getDay();
+    const schoolWeekday = weekday === 0 ? 7 : weekday;
+    if (schoolWeekday >= 1 && schoolWeekday <= 5) {
+      const { data: activeYear, error: yearError } = await supabase
+        .from("academic_years")
+        .select("id")
+        .eq("is_active", true)
+        .maybeSingle();
+      if (yearError) {
+        errors.push(`Jadwal mengajar: ${yearError.message}`);
+      } else if (activeYear?.id) {
+        await collectRows(
+          "Jadwal mengajar hari ini",
+          supabase.from("academic_lesson_schedules")
+            .select("id,subject,start_time,end_time,room,class:classes(name)")
+            .eq("teacher_id", account.teacher_id)
+            .eq("academic_year_id", activeYear.id)
+            .eq("weekday", schoolWeekday)
+            .order("start_time")
+            .limit(12)
+            .abortSignal(requestController.signal),
+          (rows) => rows.forEach((row, index) => {
+            const classRelation = Array.isArray(row.class) ? row.class[0] : row.class;
+            const className = isRecord(classRelation) ? fieldText(classRelation, "name", "Kelas") : "Kelas";
+            addNotification(
+              `teacher-schedule-${fieldText(row, "id", String(index))}`,
+              `${fieldText(row, "start_time").slice(0, 5)} · ${fieldText(row, "subject", "Mengajar")}`,
+              `${className}${fieldText(row, "room") ? ` · ${fieldText(row, "room")}` : ""}`,
+              "Akademik",
+              "Akademik",
+              today,
+              false,
+            );
+          }),
+        );
+      }
+    }
     await collectRows(
       "Tugas akademik",
       supabase.from("academic_records")

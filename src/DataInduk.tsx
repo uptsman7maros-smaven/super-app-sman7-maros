@@ -538,9 +538,10 @@ const menuItems = [
   },
 ];
 
-type DataIndukProps = { userRole?: string };
+type ParentStudentLink = { id: string; parent_profile_id: string; student_id: string };
+type DataIndukProps = { userRole?: string; userId?: string };
 
-export default function DataInduk({ userRole = "" }: DataIndukProps) {
+export default function DataInduk({ userRole = "", userId = "" }: DataIndukProps) {
   const canManageDataInduk = ["super_admin", "operator"].includes(userRole);
   const canDeleteMasterData = userRole === "super_admin";
   const canDeletePeopleData = ["super_admin", "operator"].includes(userRole);
@@ -606,6 +607,13 @@ const [teacherAccounts, setTeacherAccounts] = useState<ManagedUser[] | null>(nul
 const [teacherAccountError, setTeacherAccountError] = useState("");
 const [creatingTeacherAccountId, setCreatingTeacherAccountId] = useState<string | null>(null);
 const [studentAccounts, setStudentAccounts] = useState<ManagedUser[] | null>(null);
+const [parentLinkTarget, setParentLinkTarget] = useState<Student | null>(null);
+const [parentProfiles, setParentProfiles] = useState<ManagedUser[]>([]);
+const [parentStudentLinks, setParentStudentLinks] = useState<ParentStudentLink[]>([]);
+const [selectedParentProfileId, setSelectedParentProfileId] = useState("");
+const [parentLinkLoading, setParentLinkLoading] = useState(false);
+const [parentLinkSaving, setParentLinkSaving] = useState(false);
+const [parentLinkError, setParentLinkError] = useState("");
 const [studentAccountError, setStudentAccountError] = useState("");
 const [creatingStudentAccountId, setCreatingStudentAccountId] = useState<string | null>(null);
 const [showTeacherForm, setShowTeacherForm] = useState(false);
@@ -851,6 +859,67 @@ const createStudentAccount = async (student: Student) => {
     );
   } finally {
     setCreatingStudentAccountId(null);
+  }
+};
+
+const openParentLinkManager = async (student: Student) => {
+  if (userRole !== "super_admin") return;
+  setParentLinkTarget(student);
+  setParentLinkLoading(true);
+  setParentLinkError("");
+  try {
+    const [users, linksResult] = await Promise.all([
+      getManagedUsers(),
+      supabase.from("parent_student_links")
+        .select("id,parent_profile_id,student_id")
+        .eq("student_id", student.id),
+    ]);
+    if (linksResult.error) throw linksResult.error;
+    const parents = users.filter((user) => user.role === "orang_tua" && user.status === "active");
+    setParentProfiles(parents);
+    setParentStudentLinks((linksResult.data ?? []) as ParentStudentLink[]);
+    setSelectedParentProfileId(parents[0]?.id ?? "");
+  } catch (loadError) {
+    setParentLinkError(formatSupabaseError(loadError));
+  } finally {
+    setParentLinkLoading(false);
+  }
+};
+
+const addParentStudentLink = async () => {
+  if (userRole !== "super_admin" || !userId || !parentLinkTarget || !selectedParentProfileId) return;
+  setParentLinkSaving(true);
+  setParentLinkError("");
+  try {
+    const { data, error } = await supabase.from("parent_student_links")
+      .insert({
+        parent_profile_id: selectedParentProfileId,
+        student_id: parentLinkTarget.id,
+        created_by: userId,
+      })
+      .select("id,parent_profile_id,student_id")
+      .single();
+    if (error) throw error;
+    setParentStudentLinks((current) => [...current, data as ParentStudentLink]);
+  } catch (saveError) {
+    setParentLinkError(formatSupabaseError(saveError));
+  } finally {
+    setParentLinkSaving(false);
+  }
+};
+
+const removeParentStudentLink = async (link: ParentStudentLink) => {
+  if (userRole !== "super_admin") return;
+  setParentLinkSaving(true);
+  setParentLinkError("");
+  try {
+    const { error } = await supabase.from("parent_student_links").delete().eq("id", link.id);
+    if (error) throw error;
+    setParentStudentLinks((current) => current.filter((item) => item.id !== link.id));
+  } catch (removeError) {
+    setParentLinkError(formatSupabaseError(removeError));
+  } finally {
+    setParentLinkSaving(false);
   }
 };
 
@@ -5642,6 +5711,16 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                             </td>
                           )}
                           <td>
+                            {userRole === "super_admin" && (
+                              <button
+                                type="button"
+                                className="di-button"
+                                onClick={() => void openParentLinkManager(student)}
+                                disabled={parentLinkLoading}
+                              >
+                                Tautkan Orang Tua
+                              </button>
+                            )}
   <button
     type="button"
     className="di-button di-button-icon"
@@ -5787,6 +5866,58 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
           </>
         )}
       </section>
+      {parentLinkTarget && userRole === "super_admin" && (
+        <div className="di-modal-backdrop">
+          <section className="di-bulk-form" role="dialog" aria-modal="true" aria-labelledby="parent-link-title">
+            <h3 id="parent-link-title">Akses Portal Orang Tua</h3>
+            <p className="di-bulk-description">
+              Hubungkan akun Orang Tua yang telah dibuat admin dengan {parentLinkTarget.full_name}. Tautan tidak menggunakan pencocokan nomor telepon otomatis.
+            </p>
+            {parentLinkError && <p className="di-notice di-audit-error" role="alert">{parentLinkError}</p>}
+            {parentLinkLoading ? <p role="status">Memuat akun dan tautan...</p> : (
+              <>
+                <label className="di-form-label" htmlFor="parent-profile-select">Akun Orang Tua aktif</label>
+                <select
+                  id="parent-profile-select"
+                  className="di-search"
+                  value={selectedParentProfileId}
+                  onChange={(event) => setSelectedParentProfileId(event.target.value)}
+                  disabled={!parentProfiles.length || parentLinkSaving}
+                >
+                  <option value="">Pilih akun</option>
+                  {parentProfiles.map((parent) => (
+                    <option key={parent.id} value={parent.id}>{parent.full_name} · {parent.username}</option>
+                  ))}
+                </select>
+                {!parentProfiles.length && <p>Belum ada akun Orang Tua aktif. Buat akun melalui menu Pengguna terlebih dahulu.</p>}
+                <div className="di-table-wrap">
+                  <table className="di-table">
+                    <thead><tr><th>Akun tertaut</th><th>Aksi</th></tr></thead>
+                    <tbody>
+                      {parentStudentLinks.map((link) => {
+                        const parent = parentProfiles.find((item) => item.id === link.parent_profile_id);
+                        return (
+                          <tr key={link.id}>
+                            <td>{parent ? `${parent.full_name} · ${parent.username}` : "Akun tidak tersedia"}</td>
+                            <td><button type="button" className="di-button di-button-danger" disabled={parentLinkSaving} onClick={() => void removeParentStudentLink(link)}>Lepas tautan</button></td>
+                          </tr>
+                        );
+                      })}
+                      {!parentStudentLinks.length && <tr><td colSpan={2}>Belum ada akun Orang Tua yang tertaut.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="di-actions di-bulk-actions">
+                  <button type="button" className="di-button" onClick={() => setParentLinkTarget(null)} disabled={parentLinkSaving}>Tutup</button>
+                  <button type="button" className="di-button di-button-primary" onClick={() => void addParentStudentLink()} disabled={!selectedParentProfileId || parentLinkSaving || parentStudentLinks.some((link) => link.parent_profile_id === selectedParentProfileId)}>
+                    {parentLinkSaving ? "Menyimpan..." : "Tautkan Akun"}
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
     </div>
   );
 }

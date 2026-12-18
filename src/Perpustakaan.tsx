@@ -103,6 +103,8 @@ type DigitalBook = {
   file_path: string | null;
   drive_url: string | null;
   active: boolean;
+  subject: string | null;
+  class_name: string | null;
 };
 type DigitalAccess = {
   id: string;
@@ -217,6 +219,9 @@ export default function Perpustakaan({
   const [digitalReader, setDigitalReader] = useState<DigitalReader | null>(null);
   const [readerNow, setReaderNow] = useState(0);
   const autoOpenedAccessIds = useRef(new Set<string>());
+  const [digitalSubjectFilter, setDigitalSubjectFilter] = useState("");
+  const [digitalClassFilter, setDigitalClassFilter] = useState("");
+  const [loanMemberSearch, setLoanMemberSearch] = useState("");
   const [settings, setSettings] = useState<Settings>({ physical_loan_days: 7, digital_access_minutes: 30 });
   const [managedUsers, setManagedUsers] = useState<ManagedUser[]>([]);
   const [assignments, setAssignments] = useState<string[]>([]);
@@ -283,7 +288,7 @@ export default function Perpustakaan({
       setBooks(bookData ?? []);
 
       const { data: digitalBookData, error: digitalBookError } = await supabase
-        .rpc("library_list_digital_books");
+        .rpc("library_list_digital_books_with_metadata");
       if (digitalBookError) throw digitalBookError;
       setDigitalBooks(digitalBookData ?? []);
 
@@ -402,6 +407,15 @@ export default function Perpustakaan({
         .includes(search.toLowerCase()),
     ),
     [loans, search],
+  );
+  const digitalSubjects = [...new Set(digitalBooks.map((book) => book.subject?.trim()).filter((value): value is string => Boolean(value)))].sort();
+  const digitalClasses = [...new Set(digitalBooks.map((book) => book.class_name?.trim()).filter((value): value is string => Boolean(value)))].sort();
+  const filteredDigitalBooks = digitalBooks.filter((book) =>
+    `${book.title} ${book.author} ${book.subject ?? ""} ${book.class_name ?? ""}`
+      .toLocaleLowerCase("id-ID")
+      .includes(search.toLocaleLowerCase("id-ID"))
+    && (!digitalSubjectFilter || book.subject === digitalSubjectFilter)
+    && (!digitalClassFilter || book.class_name === digitalClassFilter),
   );
   const pendingRequests = loanRequests.filter((request) => request.status === "pending");
   const pendingDigitalAccess = digitalAccess.filter((access) => access.status === "pending");
@@ -634,6 +648,8 @@ export default function Perpustakaan({
     const title = String(formData.get("title") ?? "").trim();
     const author = String(formData.get("author") ?? "").trim();
     const description = String(formData.get("description") ?? "").trim();
+    const subject = String(formData.get("subject") ?? "").trim();
+    const className = String(formData.get("class_name") ?? "").trim();
     try {
       const driveUrl = validateGoogleDriveUrl(String(formData.get("drive_url") ?? ""));
 
@@ -643,6 +659,8 @@ export default function Perpustakaan({
         description: description || null,
         file_path: null,
         drive_url: driveUrl,
+        subject: subject || null,
+        class_name: className || null,
         created_by: userId,
       });
       if (recordError) throw recordError;
@@ -736,7 +754,7 @@ export default function Perpustakaan({
         .select("*")
         .eq("student_id", userId)
         .order("requested_at", { ascending: false }),
-      supabase.rpc("library_list_digital_books"),
+      supabase.rpc("library_list_digital_books_with_metadata"),
     ]);
     if (accessResult.error || booksResult.error) {
       setNotice(errText(accessResult.error ?? booksResult.error));
@@ -997,8 +1015,23 @@ export default function Perpustakaan({
           {filteredBooks.length === 0 && <div className="lib-empty">Belum ada buku yang cocok.</div>}
         </div>
       ) : tab === "digital" ? (
+        <>
+        <div className="lib-actions">
+          <label>Filter mata pelajaran
+            <select value={digitalSubjectFilter} onChange={(event) => setDigitalSubjectFilter(event.target.value)}>
+              <option value="">Semua mata pelajaran</option>
+              {digitalSubjects.map((subject) => <option key={subject} value={subject}>{subject}</option>)}
+            </select>
+          </label>
+          <label>Filter kelas
+            <select value={digitalClassFilter} onChange={(event) => setDigitalClassFilter(event.target.value)}>
+              <option value="">Semua kelas</option>
+              {digitalClasses.map((className) => <option key={className} value={className}>{className}</option>)}
+            </select>
+          </label>
+        </div>
         <div className="lib-book-grid">
-          {digitalBooks.filter((book) => `${book.title} ${book.author}`.toLowerCase().includes(search.toLowerCase())).map((book) => {
+          {filteredDigitalBooks.map((book) => {
             const access = digitalAccess.find((item) => item.digital_book_id === book.id);
             const accessIsActive = access ? isDigitalAccessActive(access) : false;
             return (
@@ -1006,6 +1039,7 @@ export default function Perpustakaan({
                 <div className="lib-book-cover"><BookMarked size={33} /><span>{book.file_path ? "PDF privat · akses bertimer" : "Google Drive · persetujuan petugas"}</span></div>
                 <div className="lib-book-info">
                   <h3>{book.title}</h3><p>{book.author}</p>
+                  {(book.subject || book.class_name) && <small>{[book.subject, book.class_name && `Kelas ${book.class_name}`].filter(Boolean).join(" · ")}</small>}
                   {book.description && <p>{book.description}</p>}
                   {!isStudent && !canManage && <span className="lib-pill good">Tersedia</span>}
                   {isStudent && (
@@ -1056,8 +1090,9 @@ export default function Perpustakaan({
               </article>
             );
           })}
-          {digitalBooks.length === 0 && <div className="lib-empty">Belum ada buku digital yang tersedia.</div>}
+          {filteredDigitalBooks.length === 0 && <div className="lib-empty">Tidak ada buku digital yang sesuai filter.</div>}
         </div>
+        </>
       ) : tab === "anggota" && canManage ? (
         <div className="lib-table-wrap">
           <table className="lib-table"><thead><tr><th>No. Anggota</th><th>Nama</th><th>Jenis</th><th>Kelas</th><th>Kontak</th><th>Status</th><th>Riwayat</th></tr></thead>
@@ -1227,6 +1262,8 @@ export default function Perpustakaan({
               <label>Judul buku *<input name="title" required maxLength={180} /></label>
               <label>Penulis *<input name="author" required maxLength={150} /></label>
               <label className="full-span">Deskripsi<input name="description" maxLength={500} /></label>
+              <label>Mata pelajaran<input name="subject" maxLength={120} /></label>
+              <label>Kelas<input name="class_name" maxLength={80} placeholder="Contoh: XII IPA 1" /></label>
               <label className="full-span">Tautan file Google Drive *<input name="drive_url" type="url" required maxLength={2048} placeholder="https://drive.google.com/file/d/…" /></label>
               <p className="full-span lib-muted">Tautan hanya dikirim kepada akun siswa setelah petugas menyetujui permohonan akses.</p>
             </div>
@@ -1273,7 +1310,8 @@ export default function Perpustakaan({
           <form className="lib-modal" onSubmit={(event) => void saveLoan(event)}>
             <div className="lib-modal-head"><div><span>SIRKULASI KOLEKSI</span><h2>Catat peminjaman</h2></div><button type="button" onClick={() => setShowLoan(false)}><X /></button></div>
             <div className="lib-form-grid">
-              <label>Anggota *<select required value={loanForm.member_id} onChange={(event) => setLoanForm({ ...loanForm, member_id: event.target.value })}><option value="">Pilih anggota</option>{members.filter((member) => member.active).map((member) => <option key={member.id} value={member.id}>{member.member_no} — {member.full_name}</option>)}</select></label>
+              <label className="full-span">Cari anggota / NISN<input value={loanMemberSearch} onChange={(event) => setLoanMemberSearch(event.target.value)} placeholder="Ketik NISN, nomor anggota, atau nama" /></label>
+              <label>Anggota *<select required value={loanForm.member_id} onChange={(event) => setLoanForm({ ...loanForm, member_id: event.target.value })}><option value="">Pilih anggota</option>{members.filter((member) => member.active && `${member.member_no} ${member.identifier ?? ""} ${member.full_name}`.toLocaleLowerCase("id-ID").includes(loanMemberSearch.toLocaleLowerCase("id-ID"))).map((member) => <option key={member.id} value={member.id}>{member.member_no} — {member.full_name}{member.identifier ? ` · ${member.identifier}` : ""}</option>)}</select></label>
               <label>Buku tersedia *<select required value={loanForm.book_id} onChange={(event) => setLoanForm({ ...loanForm, book_id: event.target.value })}><option value="">Pilih buku</option>{books.filter((book) => book.stock_available > 0).map((book) => <option key={book.id} value={book.id}>{book.code} — {book.title} (stok {book.stock_available})</option>)}</select></label>
               <label>Tanggal pinjam *<input type="date" required value={loanForm.borrowed_at} onChange={(event) => setLoanForm({ ...loanForm, borrowed_at: event.target.value })} /></label>
               <label>Jatuh tempo *<input type="date" required min={loanForm.borrowed_at} value={loanForm.due_at} onChange={(event) => setLoanForm({ ...loanForm, due_at: event.target.value })} /></label>
