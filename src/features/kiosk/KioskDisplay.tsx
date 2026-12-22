@@ -3,6 +3,7 @@ import { Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "../../lib/supabase";
 import { useSchoolContext } from "../../context/useSchoolContext";
+import { formatWitaDate, formatWitaTime, serverClockOffset, syncedNow, WITA_TIMEZONE } from "../../utils/witaTime";
 import "./KioskDisplay.css";
 
 type StaffQrState = {
@@ -41,20 +42,11 @@ function parseQrState(value: unknown): StaffQrState | null {
   return row as StaffQrState;
 }
 
-function localTimeWita(date: Date) {
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Makassar",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(date);
-}
-
 function activeQr(state: StaffQrState | null, now: Date): ActiveQr {
   if (!state) return null;
-  const time = localTimeWita(now);
+  const time = formatWitaTime(now).slice(0, 5);
   const weekday = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Makassar",
+    timeZone: WITA_TIMEZONE,
     weekday: "short",
   }).format(now);
   const isWeekday = ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(weekday);
@@ -88,6 +80,7 @@ export default function KioskDisplay({ onExit }: { onExit: () => void }) {
   const [qrState, setQrState] = useState<StaffQrState | null>(null);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [now, setNow] = useState(() => new Date());
+  const [serverOffset, setServerOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
@@ -106,7 +99,10 @@ export default function KioskDisplay({ onExit }: { onExit: () => void }) {
     if (qrResult.error) failures.push(`QR kehadiran: ${qrResult.error.message}`);
     else {
       const parsed = parseQrState(qrResult.data);
-      if (parsed) setQrState(parsed);
+      if (parsed) {
+        setQrState(parsed);
+        setServerOffset(serverClockOffset(parsed.server_now));
+      }
       else failures.push("Data QR kehadiran tidak sesuai format.");
     }
     if (announcementResult.error) failures.push(`Pengumuman: ${announcementResult.error.message}`);
@@ -118,7 +114,6 @@ export default function KioskDisplay({ onExit }: { onExit: () => void }) {
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
     const refreshTimer = window.setInterval(() => void load(), 60_000);
-    const clockTimer = window.setInterval(() => setNow(new Date()), 1_000);
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") onExit();
     };
@@ -126,10 +121,14 @@ export default function KioskDisplay({ onExit }: { onExit: () => void }) {
     return () => {
       window.clearTimeout(timer);
       window.clearInterval(refreshTimer);
-      window.clearInterval(clockTimer);
       window.removeEventListener("keydown", handleEscape);
     };
   }, [load, onExit]);
+
+  useEffect(() => {
+    const clockTimer = window.setInterval(() => setNow(syncedNow(serverOffset)), 1_000);
+    return () => window.clearInterval(clockTimer);
+  }, [serverOffset]);
 
   const qr = activeQr(qrState, now);
   const toggleFullscreen = async () => {
@@ -152,11 +151,7 @@ export default function KioskDisplay({ onExit }: { onExit: () => void }) {
         <div>
           <span>DISPLAY LOBI · WITA</span>
           <h1>{schoolSettings?.school_name?.trim() || "Layanan Sekolah"}</h1>
-          <time>{new Intl.DateTimeFormat("id-ID", {
-            weekday: "long", day: "numeric", month: "long", year: "numeric",
-            hour: "2-digit", minute: "2-digit", second: "2-digit",
-            timeZone: "Asia/Makassar", hourCycle: "h23",
-          }).format(now)} WITA</time>
+          <time dateTime={now.toISOString()}>{formatWitaDate(now)} · {formatWitaTime(now)} WITA</time>
         </div>
         <div className="kiosk-actions">
           <button type="button" onClick={() => void load()} disabled={loading} aria-label="Muat ulang display">
@@ -198,7 +193,7 @@ export default function KioskDisplay({ onExit }: { onExit: () => void }) {
               <h3>{announcement.title}</h3>
               <p>{announcement.body}</p>
               <small>{new Date(announcement.published_at).toLocaleDateString("id-ID", {
-                dateStyle: "long", timeZone: "Asia/Makassar",
+                dateStyle: "long", timeZone: WITA_TIMEZONE,
               })}</small>
             </article>
           )) : <p>Belum ada pengumuman resmi yang ditayangkan.</p>}

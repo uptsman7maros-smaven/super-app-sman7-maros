@@ -54,6 +54,7 @@ import {
   supabase,
 } from "./lib/supabase";
 import Login from "./LoginTemp";
+import { formatWitaDate, formatWitaTime, serverClockOffset, syncedNow } from "./utils/witaTime";
 import { getInitialLoginTheme, type LoginTheme } from "./loginThemes";
 import "./index.css";
 import {
@@ -125,25 +126,35 @@ function AnimatePresence({ children }: { children: ReactNode }) {
 }
 
 function DashboardDateTime() {
-  const [now, setNow] = useState(() => new Date());
+  const [serverOffset, setServerOffset] = useState(0);
+  const [now, setNow] = useState(() => syncedNow(0));
 
   useEffect(() => {
-    const intervalId = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(intervalId);
+    let active = true;
+    const syncServerTime = async () => {
+      const { data, error } = await supabase.rpc("get_staff_attendance_qr_state_weekday");
+      if (active && !error) {
+        const row = Array.isArray(data) ? data[0] : data;
+        if (row && typeof row === "object" && "server_now" in row && typeof row.server_now === "string") {
+          setServerOffset(serverClockOffset(row.server_now));
+        }
+      }
+    };
+    void syncServerTime();
+    const syncTimer = window.setInterval(() => void syncServerTime(), 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(syncTimer);
+    };
   }, []);
 
-  const date = new Intl.DateTimeFormat("id-ID", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  }).format(now);
-  const time = new Intl.DateTimeFormat("id-ID", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).format(now);
+  useEffect(() => {
+    const clockTimer = window.setInterval(() => setNow(syncedNow(serverOffset)), 1000);
+    return () => window.clearInterval(clockTimer);
+  }, [serverOffset]);
+
+  const date = formatWitaDate(now);
+  const time = formatWitaTime(now);
 
   return (
     <div className="dashboard-datetime" aria-label={`Tanggal ${date}, pukul ${time} WITA`}>
@@ -3887,12 +3898,14 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
                       ? "Selamat Datang Administrator di Super App SMAN 7 Maros"
                       : <>Selamat datang {dashboardUserName} di<br /><span>Super App SMAN 7 Maros!</span></>}</h1>
                     <p>Satu pintu untuk mengelola layanan dan aktivitas sekolah dengan lebih mudah, cepat, dan terintegrasi.</p>
-                    <button className="welcome-button" onClick={() => document.getElementById("app-directory")?.scrollIntoView({ behavior: "smooth" })}>Jelajahi aplikasi <ArrowRight size={17} /></button>
-                    {["super_admin", "operator"].includes(currentUser.role) && (
-                      <button className="welcome-button" type="button" onClick={() => setActivePage("Kiosk Display")}>
-                        <Monitor size={17} /> Buka Display Lobi
-                      </button>
-                    )}
+                    <div className="welcome-actions">
+                      <button className="welcome-button" onClick={() => document.getElementById("app-directory")?.scrollIntoView({ behavior: "smooth" })}>Jelajahi aplikasi <ArrowRight size={17} /></button>
+                      {["super_admin", "operator"].includes(currentUser.role) && (
+                        <button className="welcome-button welcome-button-kiosk" type="button" onClick={() => setActivePage("Kiosk Display")}>
+                          <Monitor size={17} /> Buka Display Lobi
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="welcome-art" aria-hidden="true">
                     <div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" />
