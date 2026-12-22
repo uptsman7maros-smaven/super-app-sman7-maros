@@ -541,7 +541,7 @@ a { color: inherit; text-decoration: none; }
   .section-header { align-items: flex-start; gap: 10px; }
   .section-header h2 { font-size: 19px; }
   .section-header p { max-width: 240px; line-height: 1.6; }
-  .text-button { font-size: 9px; }
+  .text-button { min-height: 32px; align-items: center; justify-content: center; font-size: 9px; }
   .apps-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .app-card { min-height: 155px; padding: 13px; border-radius: 12px; }
   .app-icon { width: 39px; height: 39px; border-radius: 12px; }

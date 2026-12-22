@@ -108,6 +108,8 @@
 .lookup-found { color:#047857; }
 .lookup-not-found,.lookup-error { color:#be123c; }
 .attendance-panel input, .attendance-panel select, .attendance-panel textarea, .attendance-month-export input { width: 100%; box-sizing: border-box; border: 1px solid #dce3eb; border-radius: 11px; padding: 11px 12px; background: #fff; color: #172033; font: inherit; min-width: 0; transition: border-color .2s,box-shadow .2s,transform .2s; }
+.attendance-qr-copy { display:inline-flex; min-height:36px; align-items:center; justify-content:center; gap:7px; border:1px solid #cfe7df; border-radius:9px; padding:7px 10px; background:#eefaf6; color:#087f66; font-weight:750; line-height:1.2; white-space:nowrap; }
+.attendance-qr-copy:hover:not(:disabled) { background:#dff5ed; border-color:#9ed4c4; }
 .attendance-panel input[readonly] { background:#f8fafc; color:#475569; }
 .attendance-panel input:focus, .attendance-panel select:focus, .attendance-panel textarea:focus, .attendance-month-export input:focus { outline: none; border-color: #087f66; box-shadow: 0 0 0 3px rgba(8,127,102,.11); }
 .attendance-primary, .attendance-secondary, .attendance-scan { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 11px; padding: 11px 14px; font-weight: 750; cursor: pointer; transition: transform .18s ease,box-shadow .18s ease,filter .18s ease; }

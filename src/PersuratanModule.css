@@ -85,7 +85,7 @@
 .letter-app .brand-button b{color:#262252;font-size:12px}
 .letter-app .brand-button small{color:#8286a3}
 .letter-app .portal-actions{display:flex;align-items:center;gap:16px}
-.letter-app .back-portal{display:inline-flex;align-items:center;gap:6px;padding:9px 13px;border:1px solid #e6e5f4;border-radius:11px;background:#fff;color:#4f4a91;font-size:11px;font-weight:700}
+.letter-app .back-portal{display:inline-flex;min-height:40px;align-items:center;justify-content:center;gap:6px;padding:9px 13px;border:1px solid #e6e5f4;border-radius:11px;background:#fff;color:#4f4a91;font-size:11px;font-weight:700;white-space:nowrap}
 .letter-app .back-portal:hover{border-color:#b9b0f4;background:#f8f7ff}
 .letter-app .top-user{gap:9px}
 .letter-app .top-user span{display:flex;flex-direction:column;gap:3px}
@@ -523,6 +523,17 @@
   .letter-app .letter-agenda-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
   .letter-app .letter-agenda-search{grid-column:span 2}
   .letter-app .letter-agenda-panel .panel-head{align-items:flex-start}
+}
+@media(max-width:760px){
+  .letter-app .portal-header{min-height:68px;gap:8px;padding:8px 10px}
+  .letter-app .portal-actions{min-width:0;gap:6px}
+  .letter-app .back-portal{min-width:74px;min-height:44px;padding:7px 9px;border-radius:10px;font-size:10px}
+  .letter-app .portal-header .icon-btn{width:36px;height:36px}
+  .letter-app .top-user{gap:6px}
+  .letter-app .top-user span{display:none}
+  .letter-app .row-actions button{min-height:34px}
+  .letter-app .letter-agenda-actions .primary,
+  .letter-app .letter-agenda-actions .secondary{min-height:40px}
 }
 @media print{
   .letter-app.is-printing-agenda .portal-header,
