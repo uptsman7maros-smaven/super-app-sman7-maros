@@ -499,3 +499,38 @@
   .letter-app .disposition-follow-up{grid-template-columns:1fr}
   .letter-app .disposition-follow-up button{justify-self:start}
 }
+.letter-app .template-token-groups{display:grid;gap:12px}
+.letter-app .template-token-group{display:grid;gap:7px}
+.letter-app .template-token-group>strong{font-size:10px;color:#566c84}
+.letter-app .letter-subject-picker{display:grid;gap:8px;position:relative}
+.letter-app .letter-subject-picker>label{font-size:11px;font-weight:700;color:#435970}
+.letter-app .letter-subject-picker>input{width:100%;border:1px solid #dce5ef;border-radius:9px;padding:11px;background:#fff;color:#29435e;font:inherit}
+.letter-app .letter-subject-picker>small{color:#75869a;font-size:10px}
+.letter-app .letter-subject-picker .letter-subject-error{color:#a53d46}
+.letter-app .letter-subject-results{display:grid;max-height:230px;overflow:auto;border:1px solid #e0e8f0;border-radius:10px;background:#fff;box-shadow:0 10px 26px #1935521c}
+.letter-app .letter-subject-results button{display:grid;gap:4px;padding:10px 12px;border:0;border-bottom:1px solid #edf1f5;background:#fff;color:#29435e;text-align:left;cursor:pointer}
+.letter-app .letter-subject-results button:last-child{border-bottom:0}
+.letter-app .letter-subject-results button:hover,.letter-app .letter-subject-results button[aria-selected=true]{background:#f0f6fd}
+.letter-app .letter-subject-results button span{font-size:10px;color:#75869a}
+.letter-app .letter-selected-subject{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:9px;background:#edf7f1;color:#2c6245;font-size:11px}
+.letter-app .letter-agenda-actions{display:flex;gap:8px;flex-wrap:wrap}
+.letter-app .letter-agenda-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 0 16px}
+.letter-app .letter-agenda-filters label{display:grid;gap:6px;color:#60758b;font-size:10px;font-weight:700}
+.letter-app .letter-agenda-filters select,.letter-app .letter-agenda-filters input{width:100%;min-width:0;border:1px solid #e1e8f0;border-radius:8px;background:#fbfcfe;padding:9px;color:#2c4056;font:inherit;font-size:11px}
+.letter-app .letter-agenda-search{grid-column:span 1}
+.letter-app .letter-agenda-table{min-width:760px}
+@media(max-width:760px){
+  .letter-app .letter-agenda-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .letter-app .letter-agenda-search{grid-column:span 2}
+  .letter-app .letter-agenda-panel .panel-head{align-items:flex-start}
+}
+@media print{
+  .letter-app.is-printing-agenda .portal-header,
+  .letter-app.is-printing-agenda .module-nav,
+  .letter-app.is-printing-agenda .section-heading,
+  .letter-app.is-printing-agenda .letter-agenda-actions,
+  .letter-app.is-printing-agenda .letter-agenda-filters{display:none!important}
+  .letter-app.is-printing-agenda .main-area{margin:0!important}
+  .letter-app.is-printing-agenda .content{padding:0!important}
+  .letter-app.is-printing-agenda .letter-agenda-panel{border:0!important;box-shadow:none!important}
+}

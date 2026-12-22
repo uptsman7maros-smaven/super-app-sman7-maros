@@ -45,6 +45,7 @@ export type SchoolSettings = {
   letterhead_3_address_font_size_pt?: number;
   principal_name?: string | null;
   principal_nip?: string | null;
+  school_address?: string | null;
 };
 
 export type LetterheadSlot = "1" | "2" | "3";
@@ -279,7 +280,7 @@ export async function loadSchoolContextData(
       loadIdentity(account),
       supabase
         .from("school_settings")
-        .select("id, school_name, npsn, academic_year, logo_url, letterhead, logo_url_2, letterhead_2, province_logo_url, principal_name, principal_nip, letterhead_1_government_font_size_pt, letterhead_1_department_font_size_pt, letterhead_1_school_name_font_size_pt, letterhead_1_address_font_size_pt, letterhead_2_government_font_size_pt, letterhead_2_department_font_size_pt, letterhead_2_school_name_font_size_pt, letterhead_2_address_font_size_pt, letterhead_3_government_font_size_pt, letterhead_3_department_font_size_pt, letterhead_3_school_name_font_size_pt, letterhead_3_address_font_size_pt")
+        .select("id, school_name, npsn, academic_year, school_address, logo_url, letterhead, logo_url_2, letterhead_2, province_logo_url, principal_name, principal_nip, letterhead_1_government_font_size_pt, letterhead_1_department_font_size_pt, letterhead_1_school_name_font_size_pt, letterhead_1_address_font_size_pt, letterhead_2_government_font_size_pt, letterhead_2_department_font_size_pt, letterhead_2_school_name_font_size_pt, letterhead_2_address_font_size_pt, letterhead_3_government_font_size_pt, letterhead_3_department_font_size_pt, letterhead_3_school_name_font_size_pt, letterhead_3_address_font_size_pt")
         .order("id")
         .limit(1)
         .maybeSingle(),

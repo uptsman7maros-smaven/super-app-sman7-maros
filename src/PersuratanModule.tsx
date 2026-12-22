@@ -20,7 +20,7 @@ import { getSchoolLetterhead, getSchoolLetterheadFontSizeStyle, type LetterheadF
 import type { PersonOption } from './services/masterDataService'
 import './PersuratanModule.css'
 
-type Page = 'dashboard' | 'create' | 'requests' | 'approvals' | 'issued' | 'archive' | 'incoming' | 'outgoing' | 'dispositions' | 'templates'
+type Page = 'dashboard' | 'create' | 'requests' | 'approvals' | 'issued' | 'archive' | 'incoming' | 'outgoing' | 'dispositions' | 'templates' | 'agenda'
 type LetterRole = 'administrator' | 'operator' | 'guru_staf' | 'pemohon' | 'staf_tu' | 'kepala_tu' | 'kepala_sekolah' | 'bendahara'
 type LetterStatus = 'draft' | 'submitted' | 'in_review' | 'revision' | 'resubmitted' | 'approved' | 'awaiting_number' | 'issued' | 'rejected' | 'archived'
 type DispositionStatus = 'assigned' | 'in_progress' | 'completed'
@@ -168,6 +168,26 @@ type StudentLetterPrefill = {
   class_name: string
   context: string
 }
+type LetterSubjectProfile = {
+  id: string
+  kind: 'student' | 'teacher'
+  full_name: string
+  nis: string | null
+  nisn: string | null
+  class_name: string | null
+  program_name: string | null
+  birth_place: string | null
+  birth_date: string | null
+  gender: string | null
+  address: string | null
+  parent_name: string | null
+  parent_phone: string | null
+  nip: string | null
+  jabatan: string | null
+  pangkat_golongan: string | null
+  status_kepegawaian: string | null
+  phone: string | null
+}
 
 const TOKEN_PATTERN = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}|\{\s*([a-zA-Z0-9_]+)\s*\}/g
 const KEPSEK_TTE_CODES = ['£', '§', 'ñ', 'µ', 'Ø', 'œ', 'Ð', '¶', 'ø', 'ð', 'ƒ'] as const
@@ -179,8 +199,20 @@ const MAX_SIGNATURE_TEXT_LENGTH = 100_000
 const MAX_PAGE_BREAK_BOUNDARIES = 1_000
 const USER_TOKEN_NAMES = new Set(['nama', 'nip', 'jabatan'])
 const OFFICE_TOKEN_NAMES = new Set(['nomor_surat', 'tanggal_terbit', 'penandatangan', 'nip_penandatangan'])
-const SCHOOL_PROFILE_TOKEN_NAMES = new Set(['nama_kepala_sekolah', 'nip_kepala_sekolah'])
 const BURSAR_TOKEN_NAMES = new Set(['nama_bendahara', 'nip_bendahara'])
+const SCHOOL_TOKEN_NAMES = new Set(['nama_sekolah', 'npsn', 'alamat_sekolah', 'nama_kepala_sekolah', 'nip_kepala_sekolah'])
+const SCHOOL_PROFILE_TOKEN_NAMES = SCHOOL_TOKEN_NAMES
+const SUBJECT_TOKEN_NAMES = new Set([
+  'nama_siswa', 'nama', 'nis', 'nisn', 'kelas', 'peminatan', 'tempat_lahir', 'tanggal_lahir',
+  'tempat_tanggal_lahir', 'jenis_kelamin', 'alamat', 'nama_orang_tua', 'no_hp_orang_tua',
+  'nip', 'jabatan', 'pangkat_golongan', 'status_kepegawaian', 'no_hp',
+])
+const TEMPLATE_TOKEN_GROUPS = [
+  { label: 'Identitas Siswa', tokens: ['nama_siswa', 'nama', 'nis', 'nisn', 'kelas', 'peminatan', 'tempat_lahir', 'tanggal_lahir', 'tempat_tanggal_lahir', 'jenis_kelamin', 'alamat', 'nama_orang_tua', 'no_hp_orang_tua'] },
+  { label: 'Identitas Pegawai', tokens: ['nama', 'nip', 'jabatan', 'pangkat_golongan', 'status_kepegawaian', 'alamat', 'no_hp'] },
+  { label: 'Data Sekolah', tokens: ['nama_sekolah', 'npsn', 'alamat_sekolah', 'nama_kepala_sekolah', 'nip_kepala_sekolah'] },
+  { label: 'Sistem Surat', tokens: ['nomor_surat', 'tanggal_terbit', 'penandatangan', 'nip_penandatangan', 'perihal', 'lampiran', 'tujuan', 'hari_tanggal', 'jam', 'tempat', 'agenda'] },
+] as const
 const TU_COMPLETABLE_TOKEN_NAMES = new Set(['hari_tanggal', 'tanggal_surat', 'tempat'])
 const GLOBAL_REQUEST_ROLES = new Set<LetterRole>(['administrator', 'operator', 'kepala_tu', 'staf_tu', 'kepala_sekolah'])
 const ALLOWED_TEMPLATE_TAGS = new Set([
@@ -261,7 +293,7 @@ function formatIssueDate(value: unknown) {
 
 function normalizeTemplateField(field: TemplateField): TemplateField {
   const normalized = field.name.toLocaleLowerCase('id-ID')
-  if (SCHOOL_PROFILE_TOKEN_NAMES.has(normalized)) return { ...field, required: false, type: 'auto_school' }
+  if (SCHOOL_TOKEN_NAMES.has(normalized)) return { ...field, required: false, type: 'auto_school' }
   if (TU_COMPLETABLE_TOKEN_NAMES.has(normalized)) return { ...field, required: false, type: 'text' }
   if (OFFICE_TOKEN_NAMES.has(normalized)) return { ...field, required: false, type: 'kepala_tu_only' }
   return field
@@ -289,10 +321,118 @@ function detectTemplateFields(html: string, existing: TemplateField[] = []): Tem
 
 function schoolProfileTokenValue(name: string, settings: SchoolSettings | null) {
   switch (name.toLocaleLowerCase('id-ID')) {
+    case 'nama_sekolah': return settings?.school_name?.trim() ?? ''
+    case 'npsn': return settings?.npsn?.trim() ?? ''
+    case 'alamat_sekolah': return settings?.school_address?.trim() || settings?.letterhead?.trim() || ''
     case 'nama_kepala_sekolah': return settings?.principal_name?.trim() ?? ''
     case 'nip_kepala_sekolah': return settings?.principal_nip?.trim() ?? ''
     default: return ''
   }
+}
+
+function parseLetterSubjectProfiles(value: unknown): LetterSubjectProfile[] {
+    if (!Array.isArray(value)) return []
+    return value.flatMap((item): LetterSubjectProfile[] => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) return []
+      const row = item as Record<string, unknown>
+      if (typeof row.id !== 'string' || (row.kind !== 'student' && row.kind !== 'teacher')
+        || typeof row.full_name !== 'string') return []
+      const optionalText = (key: string) => typeof row[key] === 'string' ? row[key] as string : null
+      return [{
+        id: row.id,
+        kind: row.kind,
+        full_name: row.full_name,
+        nis: optionalText('nis'),
+        nisn: optionalText('nisn'),
+        class_name: optionalText('class_name'),
+        program_name: optionalText('program_name'),
+        birth_place: optionalText('birth_place'),
+        birth_date: optionalText('birth_date'),
+        gender: optionalText('gender'),
+        address: optionalText('address'),
+        parent_name: optionalText('parent_name'),
+        parent_phone: optionalText('parent_phone'),
+        nip: optionalText('nip'),
+        jabatan: optionalText('jabatan'),
+        pangkat_golongan: optionalText('pangkat_golongan'),
+        status_kepegawaian: optionalText('status_kepegawaian'),
+        phone: optionalText('phone'),
+      }]
+    })
+  }
+
+function subjectTokenValues(subject: LetterSubjectProfile | null): LetterForm {
+    if (!subject) return {}
+    const values: LetterForm = { nama: subject.full_name, nama_siswa: subject.full_name }
+    if (subject.kind === 'student') {
+      const birthDate = subject.birth_date && /^\d{4}-\d{2}-\d{2}/.test(subject.birth_date)
+        ? formatIssueDate(subject.birth_date.slice(0, 10))
+        : subject.birth_date || ''
+      Object.assign(values, {
+        nis: subject.nis || '',
+        nisn: subject.nisn || '',
+        kelas: subject.class_name || '',
+        peminatan: subject.program_name || '',
+        tempat_lahir: subject.birth_place || '',
+        tanggal_lahir: birthDate,
+        tempat_tanggal_lahir: [subject.birth_place, birthDate].filter(Boolean).join(', '),
+        jenis_kelamin: subject.gender || '',
+        alamat: subject.address || '',
+        nama_orang_tua: subject.parent_name || '',
+        no_hp_orang_tua: subject.parent_phone || '',
+      })
+    } else {
+      Object.assign(values, {
+        nip: subject.nip || '',
+        jabatan: subject.jabatan || '',
+        pangkat_golongan: subject.pangkat_golongan || '',
+        status_kepegawaian: subject.status_kepegawaian || '',
+        alamat: subject.address || '',
+        no_hp: subject.phone || '',
+      })
+    }
+    return values
+  }
+
+  function subjectProfileFromRequest(request: LetterRequest): LetterSubjectProfile | null {
+    const formData = request.form_data
+    const id = formData.subject_person_id
+    const kind = formData.subject_person_kind
+    if (typeof id !== 'string' || (kind !== 'student' && kind !== 'teacher')) return null
+    const text = (...keys: string[]) => {
+      for (const key of keys) {
+        const value = formData[key]
+        if (typeof value === 'string') return value
+      }
+      return null
+    }
+    return {
+      id,
+      kind,
+      full_name: text('subject_person_name', 'nama_siswa', 'nama') || request.requester_name,
+      nis: text('nis'),
+      nisn: text('nisn'),
+      class_name: text('kelas'),
+      program_name: text('peminatan'),
+      birth_place: text('tempat_lahir'),
+      birth_date: text('tanggal_lahir'),
+      gender: text('jenis_kelamin'),
+      address: text('alamat'),
+      parent_name: text('nama_orang_tua'),
+      parent_phone: text('no_hp_orang_tua'),
+      nip: text('nip', 'NIP'),
+      jabatan: text('jabatan'),
+      pangkat_golongan: text('pangkat_golongan'),
+      status_kepegawaian: text('status_kepegawaian'),
+      phone: text('no_hp'),
+    }
+  }
+
+function subjectFieldValues(subject: LetterSubjectProfile | null, fields: TemplateField[]): LetterForm {
+    const values = subjectTokenValues(subject)
+    return Object.fromEntries(fields
+      .filter(field => SUBJECT_TOKEN_NAMES.has(field.name.toLocaleLowerCase('id-ID')))
+      .map(field => [field.name, values[field.name.toLocaleLowerCase('id-ID')] ?? '']))
 }
 
 function findPrincipal(signatories: LetterSignatory[]) {
@@ -598,11 +738,20 @@ function requestDocumentValues(request:LetterRequest, schoolSettings:SchoolSetti
   const savedPrincipalNip = request.form_data?.nip_kepala_sekolah
   const savedBursarName = request.form_data?.nama_bendahara
   const savedBursarNip = request.form_data?.nip_bendahara
+  const savedName = request.form_data?.nama
+  const savedNip = request.form_data?.NIP ?? request.form_data?.nip
+  const savedPosition = request.form_data?.jabatan
+  const hasSubjectIdentity = typeof request.form_data?.subject_person_id === 'string'
+    && (request.form_data?.subject_person_kind === 'student' || request.form_data?.subject_person_kind === 'teacher')
   return {
     ...(request.form_data ?? {}),
-    nama: request.requester_name,
-    NIP: request.requester_nip ?? '',
-    jabatan: request.requester_position ?? '',
+    nama: hasSubjectIdentity ? (typeof savedName === 'string' ? savedName : '') : request.requester_name,
+    NIP: hasSubjectIdentity ? (typeof savedNip === 'string' ? savedNip : '') : request.requester_nip ?? '',
+    nip: hasSubjectIdentity ? (typeof savedNip === 'string' ? savedNip : '') : request.requester_nip ?? '',
+    jabatan: hasSubjectIdentity ? (typeof savedPosition === 'string' ? savedPosition : '') : request.requester_position ?? '',
+    nama_sekolah: schoolProfileTokenValue('nama_sekolah', schoolSettings),
+    npsn: schoolProfileTokenValue('npsn', schoolSettings),
+    alamat_sekolah: schoolProfileTokenValue('alamat_sekolah', schoolSettings),
     nama_kepala_sekolah: typeof savedPrincipalName === 'string' && savedPrincipalName.trim()
       ? savedPrincipalName : schoolOfficerTokenValue('nama_kepala_sekolah', schoolSettings, signatories),
     nip_kepala_sekolah: typeof savedPrincipalNip === 'string' && savedPrincipalNip.trim()
@@ -1499,16 +1648,17 @@ const nav: NavItem[] = [
   { label: 'Surat Masuk', icon: Inbox, key: 'incoming' },
   { label: 'Surat Keluar', icon: Mail, key: 'outgoing' },
   { label: 'Disposisi', icon: BookOpen, key: 'dispositions' },
+  { label: 'Buku Agenda', icon: BookOpen, key: 'agenda' },
   { label: 'Format Surat', icon: FileText, key: 'templates' },
 ]
 const roleLabels: Record<LetterRole, string> = { administrator:'Administrator Super App', operator:'Operator Persuratan', guru_staf:'Guru / Tendik / Guru BK', pemohon:'Siswa', staf_tu:'Staf Tata Usaha', kepala_tu:'Kepala Tata Usaha', kepala_sekolah:'Kepala Sekolah', bendahara:'Bendahara' }
 const rolePageAccess: Record<LetterRole, Page[]> = {
   administrator:nav.map(item=>item.key),
-  operator:['dashboard','create','requests','issued','archive','incoming','outgoing','dispositions','templates'],
-  kepala_tu:['dashboard','create','requests','approvals','issued','archive','incoming','outgoing','dispositions','templates'],
-  staf_tu:['dashboard','create','requests','approvals','issued','archive','incoming','outgoing','dispositions','templates'],
-  kepala_sekolah:['dashboard','create','requests','approvals','issued','archive','dispositions'],
-  guru_staf:['dashboard','create','requests','issued','archive'],
+  operator:['dashboard','create','requests','issued','archive','incoming','outgoing','dispositions','agenda','templates'],
+  kepala_tu:['dashboard','create','requests','approvals','issued','archive','incoming','outgoing','dispositions','agenda','templates'],
+  staf_tu:['dashboard','create','requests','approvals','issued','archive','incoming','outgoing','dispositions','agenda','templates'],
+  kepala_sekolah:['dashboard','create','requests','approvals','issued','archive','dispositions','agenda'],
+  guru_staf:['dashboard','create','requests','issued','archive','agenda'],
   pemohon:['dashboard','requests','issued','archive'],
   bendahara:['dashboard','create','requests','issued','archive']
 }
@@ -1524,7 +1674,8 @@ const pageDescriptions: Record<Page, string> = {
   incoming:'Catat dan pantau surat yang diterima sekolah.',
   outgoing:'Pantau surat keluar yang dicatat melalui sistem.',
   dispositions:'Lihat tindak lanjut dan disposisi surat.',
-  templates:'Kelola format yang digunakan pada pengajuan surat.'
+  templates:'Kelola format yang digunakan pada pengajuan surat.',
+  agenda:'Rekap surat masuk dan keluar berdasarkan tanggal dan kategori.',
 }
 export default function LettersApp({onBack,currentUser,initialStudentPrefill,onStudentPrefillHandled}: {
   onBack?: () => void;
@@ -1549,6 +1700,9 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   const [categories,setCategories]=useState<LetterCategory[]>([])
   const [signatories,setSignatories]=useState<LetterSignatory[]>([])
   const [notifications,setNotifications]=useState<LetterNotification[]>([]), [search,setSearch]=useState(''), [toast,setToast]=useState('')
+  const [agendaMonth,setAgendaMonth]=useState(String(new Date().getMonth()+1))
+  const [agendaYear,setAgendaYear]=useState(String(new Date().getFullYear()))
+  const [agendaCategory,setAgendaCategory]=useState('all')
   useAutoDismissMessage(toast,setToast)
   const [modal,setModal]=useState<LetterModal>(null), [form,setForm]=useState<LetterForm>({})
   const [templateFields,setTemplateFields]=useState<TemplateField[]>([])
@@ -1577,6 +1731,13 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   const [myName,setMyName]=useState('')
   const [myNip,setMyNip]=useState('')
   const [myPosition,setMyPosition]=useState('')
+  const [selfSubject,setSelfSubject]=useState<LetterSubjectProfile|null>(null)
+  const [selectedSubject,setSelectedSubject]=useState<LetterSubjectProfile|null>(null)
+  const [requestSubjectIdentity,setRequestSubjectIdentity]=useState<{id:string;kind:'student'|'teacher';fullName:string}|null>(null)
+  const [subjectSearch,setSubjectSearch]=useState('')
+  const [subjectOptions,setSubjectOptions]=useState<LetterSubjectProfile[]>([])
+  const [subjectError,setSubjectError]=useState('')
+  const [subjectLoading,setSubjectLoading]=useState(false)
   const loadRequestRef=useRef<{userId:string|null;generation:number;promise:Promise<void>|null}>({userId:null,generation:0,promise:null})
   const lastAutoRefreshAt=useRef(0)
   const loadedUserIdRef=useRef<string|null>(null)
@@ -1592,11 +1753,16 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   const sessionRateLimitError=/\b429\b|rate limit|membatasi pembaruan sesi/i.test(error)
   const roleSourceMigrationError=/letter_current_role|could not find the function/i.test(error)
   const visibleNav=role ? nav.filter((item)=>rolePageAccess[role].includes(item.key)) : []
+  const canSearchLetterSubjects=Boolean(role
+    &&['administrator','operator','staf_tu','kepala_tu','kepala_sekolah'].includes(role)
+    ||role==='guru_staf'&&person?.role==='guru_bk')
 
   useEffect(()=>{
     if(!initialStudentPrefill||loading||error)return
     const timerId=window.setTimeout(()=>{
       if(!initialStudentPrefill)return
+      setSelectedSubject(null)
+      setRequestSubjectIdentity(null)
       const template=templates.find(item=>/panggilan/i.test(item.name))
       const subject=`Surat Panggilan Orang Tua/Wali - ${initialStudentPrefill.full_name}`
       setPage('create')
@@ -1651,6 +1817,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       loadedUserIdRef.current=nextUserId
       loadRequestRef.current={userId:nextUserId,generation:loadRequestRef.current.generation+1,promise:null}
       setRole(null);setRequests([]);setTemplates([]);setCategories([]);setSignatories([]);setIncoming([]);setOutgoing([]);setDispositions([]);setDispositionAssignees([]);setDispositionEdits({});setNotifications([]);setError('')
+      setSelfSubject(null);setSelectedSubject(null);setRequestSubjectIdentity(null);setSubjectOptions([]);setSubjectSearch('');setSubjectError('')
       setProfileReady(false)
       setLoading(Boolean(nextUserId))
     }
@@ -1689,11 +1856,14 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       const canLoadDispositions=Boolean(requestRole&&rolePageAccess[requestRole].includes('dispositions'))
       const canLoadDispositionAssignees=Boolean(requestRole&&['administrator','operator','kepala_tu','kepala_sekolah'].includes(requestRole))
       const canLoadSignatories=Boolean(requestRole)
+      const selfSubjectQuery=requestRole==='pemohon'||requestRole==='guru_staf'
+        ?supabase.rpc('letter_search_subject_profiles',{p_query:'',p_kind:'self'})
+        :Promise.resolve({data:null,error:null})
       let requestsQuery=supabase.from('letter_requests')
         .select('*, letter_templates(name, category_id, requires_principal_approval, requires_number, available_to_teacher, hide_requester_identity, html_content, fields_schema, page_settings), letter_issued(id,letter_number,issue_date,signer_name,signer_position,signer_nip,html_snapshot,tte_html_snapshot), letter_approvals(approver_role,decision)')
         .order('created_at',{ascending:false})
       if(!requestRole||!GLOBAL_REQUEST_ROLES.has(requestRole))requestsQuery=requestsQuery.eq('requester_id',uid)
-      const [{data:reqData,error:reqErr},{data:tplData,error:tplErr},{data:inData,error:inErr},{data:outData,error:outErr},{data:notifData,error:notifErr},{data:categoryData,error:categoryErr},{data:identityData,error:identityErr},{data:signatoryData,error:signatoryErr},{data:dispositionData,error:dispositionErr},{data:assigneeData,error:assigneeErr}] = await Promise.all([
+      const [{data:reqData,error:reqErr},{data:tplData,error:tplErr},{data:inData,error:inErr},{data:outData,error:outErr},{data:notifData,error:notifErr},{data:categoryData,error:categoryErr},{data:identityData,error:identityErr},{data:signatoryData,error:signatoryErr},{data:dispositionData,error:dispositionErr},{data:assigneeData,error:assigneeErr},{data:selfSubjectData,error:selfSubjectErr}] = await Promise.all([
         requestsQuery,
         supabase.from('letter_templates').select('*, letter_categories(name,code)').order('name'),
         canLoadIncoming ? supabase.from('letter_incoming').select('*').order('received_date',{ascending:false}) : Promise.resolve({data:null,error:null}),
@@ -1703,7 +1873,8 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
         supabase.rpc('letter_requester_identity').maybeSingle(),
         canLoadSignatories ? supabase.rpc('letter_get_signatories') : Promise.resolve({data:null,error:null}),
         canLoadDispositions ? supabase.from('letter_dispositions').select('*').order('created_at',{ascending:false}) : Promise.resolve({data:null,error:null}),
-        canLoadDispositionAssignees ? supabase.rpc('letter_disposition_assignees') : Promise.resolve({data:null,error:null})
+        canLoadDispositionAssignees ? supabase.rpc('letter_disposition_assignees') : Promise.resolve({data:null,error:null}),
+        selfSubjectQuery,
       ])
       if(loadRequestRef.current.generation!==generation)return
       const loadError=roleErr||reqErr||tplErr||inErr||outErr||notifErr||categoryErr||identityErr||signatoryErr||dispositionErr||assigneeErr
@@ -1728,6 +1899,14 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
         setMyPosition(identity?.position||person?.jabatan||person?.class_name||'')
         setProfileReady(true)
       }
+      if(requestRole==='pemohon'||requestRole==='guru_staf'){
+        const ownSubject=parseLetterSubjectProfiles(selfSubjectData)[0]??null
+        setSelfSubject(selfSubjectErr?null:ownSubject)
+        setSubjectError(selfSubjectErr?.message??(!ownSubject?'Data identitas mandiri tidak ditemukan.':''))
+      }else{
+        setSelfSubject(null)
+        setSubjectError('')
+      }
       if(!signatoryErr)setSignatories(signatoryData??[])
     })()
     loadRequestRef.current.promise=request
@@ -1743,6 +1922,31 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       }
     }
   },[currentUser?.username,person?.full_name,person?.nip_or_nisn,person?.jabatan,person?.class_name,session?.user.id])
+
+  useEffect(()=>{
+    let active=true
+    if(!canSearchLetterSubjects||subjectSearch.trim().length<2)return
+    const timer=window.setTimeout(async()=>{
+      setSubjectLoading(true)
+      const {data,error:searchError}=await supabase.rpc('letter_search_subject_profiles',{
+        p_query:subjectSearch.trim().slice(0,100),
+        p_kind:'any',
+      })
+      if(!active)return
+      setSubjectLoading(false)
+      if(searchError){
+        setSubjectOptions([])
+        setSubjectError(searchError.message)
+        return
+      }
+      setSubjectError('')
+      setSubjectOptions(parseLetterSubjectProfiles(data))
+    },250)
+    return ()=>{
+      active=false
+      window.clearTimeout(timer)
+    }
+  },[canSearchLetterSubjects,subjectSearch])
 
   useEffect(()=>{
     let active=true
@@ -1840,7 +2044,16 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       requester_nip:myNip.trim()||null,
       requester_position:myPosition.trim()||null,
       subject:form.subject?.trim()||template.subject||template.name,
-      form_data:{...requestData,request_tte_kepsek:requestTteKepsek},
+      form_data:{
+        ...subjectFieldValues(formSubject,template.fields_schema),
+        ...requestData,
+        ...(requestSubjectIdentity
+          ? {subject_person_id:requestSubjectIdentity.id,subject_person_kind:requestSubjectIdentity.kind,subject_person_name:requestSubjectIdentity.fullName}
+          : role==='guru_staf'&&selfSubject
+            ? {subject_person_id:selfSubject.id,subject_person_kind:selfSubject.kind,subject_person_name:selfSubject.full_name}
+            : {}),
+        request_tte_kepsek:requestTteKepsek,
+      },
       status:editingRequest?.status==='revision'?'revision':'draft',
     }
     const result=requestDraftId
@@ -1869,6 +2082,8 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
     }
     setRequestDraftId(null)
     setRequestTteKepsek(false)
+    setSelectedSubject(null)
+    setRequestSubjectIdentity(null)
     setPage('requests')
     await loadAll(true)
     setBusy(false)
@@ -2559,15 +2774,18 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
     if(!template){notify('Format surat untuk pengajuan ini tidak lagi tersedia.');return}
     setRequestDraftId(request.id)
     setRequestTteKepsek(requestWantsPrincipalTte(request))
+    const savedSubject=subjectProfileFromRequest(request)
+    setRequestSubjectIdentity(savedSubject?{id:savedSubject.id,kind:savedSubject.kind,fullName:savedSubject.full_name}:null)
+    setSelectedSubject(savedSubject)
     setSelectedTemplate(template.id)
     setForm({subject:request.subject})
     const savedFormData={...request.form_data} as Record<string,string>
     delete savedFormData.request_tte_kepsek
     setRequestData({
       ...savedFormData,
-      nama:myName,
-      NIP:myNip,
-      jabatan:myPosition,
+      nama:savedSubject?(savedFormData.nama??''):myName,
+      NIP:savedSubject?(savedFormData.NIP??savedFormData.nip??''):myNip,
+      jabatan:savedSubject?(savedFormData.jabatan??''):myPosition,
       nama_kepala_sekolah:typeof request.form_data?.nama_kepala_sekolah==='string'&&request.form_data.nama_kepala_sekolah.trim()
         ?request.form_data.nama_kepala_sekolah:schoolOfficerTokenValue('nama_kepala_sekolah',schoolSettings,signatories),
       nip_kepala_sekolah:typeof request.form_data?.nip_kepala_sekolah==='string'&&request.form_data.nip_kepala_sekolah.trim()
@@ -2606,14 +2824,22 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   const ownRequests=useMemo(()=>requests.filter(request=>request.requester_id===sessionUserId),[requests,sessionUserId])
   const ownVisibleRequests=useMemo(()=>visibleRequests.filter(request=>request.requester_id===sessionUserId),[sessionUserId,visibleRequests])
   const selectedTemplateRecord=templates.find(template=>template.id===selectedTemplate)
+  const formSubject=selectedSubject??(role==='guru_staf'?selfSubject:null)
+  const formSubjectValues=subjectTokenValues(formSubject)
   const issueTemplate=issueRequest?templates.find(template=>template.id===issueRequest.template_id):undefined
   const issueEditableFields=(issueTemplate?.fields_schema||issueRequest?.letter_templates?.fields_schema||[])
     .filter(field=>TU_COMPLETABLE_TOKEN_NAMES.has(field.name.toLocaleLowerCase('id-ID')))
   const liveFormValues={
+    ...formSubjectValues,
     ...requestData,
-    nama:myName,
-    NIP:myNip,
-    jabatan:myPosition,
+    ...formSubjectValues,
+    nama:requestData.nama??formSubjectValues.nama??myName,
+    NIP:requestData.NIP??requestData.nip??formSubjectValues.nip??myNip,
+    nip:requestData.nip??requestData.NIP??formSubjectValues.nip??myNip,
+    jabatan:requestData.jabatan??formSubjectValues.jabatan??myPosition,
+    nama_sekolah:schoolProfileTokenValue('nama_sekolah',schoolSettings),
+    npsn:schoolProfileTokenValue('npsn',schoolSettings),
+    alamat_sekolah:schoolProfileTokenValue('alamat_sekolah',schoolSettings),
     nama_kepala_sekolah:schoolOfficerTokenValue('nama_kepala_sekolah',schoolSettings,signatories)||requestData.nama_kepala_sekolah||'',
     nip_kepala_sekolah:schoolOfficerTokenValue('nip_kepala_sekolah',schoolSettings,signatories)||requestData.nip_kepala_sekolah||'',
     nama_bendahara:schoolOfficerTokenValue('nama_bendahara',schoolSettings,signatories)||requestData.nama_bendahara||'',
@@ -2668,6 +2894,27 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
   function updateTemplateField(index:number,changes:Partial<TemplateField>){
     setTemplateFields(previous=>previous.map((field,fieldIndex)=>fieldIndex===index?{...field,...changes}:field))
   }
+  function chooseSubject(subject:LetterSubjectProfile|null){
+    setSelectedSubject(subject)
+    setRequestSubjectIdentity(subject?{id:subject.id,kind:subject.kind,fullName:subject.full_name}:null)
+    setSubjectSearch('')
+    setSubjectOptions([])
+    setPersonFields({})
+    const fields=selectedTemplateRecord?.fields_schema??[]
+    if(subject){
+      setRequestData(previous=>({...previous,...subjectFieldValues(subject,fields)}))
+      return
+    }
+    setRequestData(previous=>{
+      const next={...previous}
+      fields.filter(field=>SUBJECT_TOKEN_NAMES.has(field.name.toLocaleLowerCase('id-ID'))).forEach(field=>delete next[field.name])
+      fields.filter(field=>USER_TOKEN_NAMES.has(field.name.toLocaleLowerCase('id-ID'))).forEach(field=>{
+        const normalized=field.name.toLocaleLowerCase('id-ID')
+        next[field.name]=normalized==='nama'?myName:normalized==='nip'?myNip:myPosition
+      })
+      return next
+    })
+  }
   const renderTemplateField=(field:TemplateField)=>{
     const normalized=field.name.toLocaleLowerCase('id-ID')
     if(BURSAR_TOKEN_NAMES.has(normalized)){
@@ -2681,12 +2928,22 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       return <label className="request-field-automatic" key={field.name}>{field.label}<input required={!!field.required&&!officerValue} value={value} readOnly={!!officerValue} aria-readonly={!!officerValue} onChange={event=>setRequestData(previous=>({...previous,[field.name]:event.target.value}))} placeholder="Lengkapi nama dan NIP Bendahara"/><small>{helperText}</small></label>
     }
     if(field.type==='auto_school'||SCHOOL_PROFILE_TOKEN_NAMES.has(normalized)){
-      const value=schoolOfficerTokenValue(normalized,schoolSettings,signatories)||requestData[field.name]||''
-      return <label className="request-field-automatic" key={field.name}>{field.label}<input value={value} readOnly aria-readonly="true" placeholder="Lengkapi di Data Induk → Sekolah & Sinkron"/><small>Diambil otomatis dari data Kepala Sekolah pada Data Induk.</small></label>
+      const profileValue=normalized==='nama_kepala_sekolah'||normalized==='nip_kepala_sekolah'
+        ?schoolOfficerTokenValue(normalized,schoolSettings,signatories)
+        :schoolProfileTokenValue(normalized,schoolSettings)
+      const value=profileValue||requestData[field.name]||''
+      return <label className="request-field-automatic" key={field.name}>{field.label}<input value={value} readOnly aria-readonly="true" placeholder="Lengkapi di Data Induk → Sekolah & Sinkron"/><small>Diambil otomatis dari Data Induk sekolah.</small></label>
+    }
+    if(formSubject&&['nama','nip','jabatan'].includes(normalized)){
+      return <label className="request-field-automatic" key={field.name}>{field.label}<input value={formSubjectValues[normalized]??''} readOnly aria-readonly="true" placeholder="Tidak tersedia pada Data Induk"/><small>Identitas subjek diambil otomatis dari Data Induk.</small></label>
     }
     if(field.type==='auto_user'||USER_TOKEN_NAMES.has(normalized)){
       const identityValue=normalized==='nama'?myName:normalized==='nip'?myNip:myPosition
-      return <label key={field.name}>{field.label}<input value={identityValue} readOnly aria-readonly="true" placeholder="Identitas akun dimuat otomatis"/></label>
+      return <label key={field.name}>{field.label}<input value={requestData[field.name]??formSubjectValues[normalized]??identityValue} readOnly aria-readonly="true" placeholder="Identitas akun dimuat otomatis"/></label>
+    }
+    if(SUBJECT_TOKEN_NAMES.has(normalized)&&formSubject){
+      const value=requestData[field.name]??formSubjectValues[normalized]??''
+      return <label className="request-field-automatic" key={field.name}>{field.label}<input value={value} readOnly aria-readonly="true" placeholder="Tidak tersedia pada Data Induk"/><small>Data subjek diisi dari Data Induk dan hanya memuat nilai yang tersedia.</small></label>
     }
     if(TU_COMPLETABLE_TOKEN_NAMES.has(normalized)){
       const value=requestData[field.name]||''
@@ -2737,8 +2994,52 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
       :dispositionAssignees.find(item=>item.user_id===disposition.assigned_to)?.full_name||'staf tata usaha'
     return !search||`${linkedLetter?.external_number||''} ${linkedLetter?.sender||''} ${linkedLetter?.subject||''} ${disposition.instruction} ${disposition.follow_up_note||''} ${assignee}`.toLocaleLowerCase('id-ID').includes(search.toLocaleLowerCase('id-ID'))
   })
+  const agendaRows=[
+    ...incoming.map(letter=>({
+      id:`incoming:${letter.id}`,date:letter.received_date,kind:'Surat Masuk',category:letter.letter_nature||'Surat Masuk',
+      number:letter.external_number,subject:letter.subject,party:letter.sender,status:letter.follow_up_status,
+    })),
+    ...outgoing.map(letter=>({
+      id:`outgoing:${letter.id}`,date:letter.letter_date,kind:'Surat Keluar',category:'Surat Keluar',
+      number:letter.external_number||'',subject:letter.subject,party:letter.recipient,status:letter.delivery_status,
+    })),
+    ...roleScopedRequests.filter(request=>request.status==='issued'||isFinalNoNumberApproval(request)).map(request=>{
+      const issued=Array.isArray(request.letter_issued)?request.letter_issued[0]:request.letter_issued
+      const sklTte=isGraduationSklTteRequest(request)
+      return {
+        id:`request:${request.id}`,
+        date:issued?.issue_date||request.issued_at||request.approved_at||request.created_at,
+        kind:'Surat Keluar',
+        category:sklTte?'SKL Ber-TTE':request.letter_templates?.name||'Surat Keluar',
+        number:issued?.letter_number||'',
+        subject:request.subject,
+        party:request.requester_name,
+        status:sklTte?'TTE Kepala Sekolah':'Diterbitkan',
+      }
+    }),
+  ].sort((first,second)=>second.date.localeCompare(first.date))
+  const agendaYears=[...new Set([String(new Date().getFullYear()),...agendaRows.map(row=>row.date.slice(0,4))])].sort().reverse()
+  const agendaCategories=[...new Set(agendaRows.map(row=>row.category))].sort((first,second)=>first.localeCompare(second,'id'))
+  const filteredAgendaRows=agendaRows.filter(row=>
+    (agendaMonth==='all'||Number(row.date.slice(5,7))===Number(agendaMonth))
+    &&(agendaYear==='all'||row.date.slice(0,4)===agendaYear)
+    &&(agendaCategory==='all'||row.category===agendaCategory)
+    &&(!search||`${row.number} ${row.subject} ${row.party} ${row.category}`.toLocaleLowerCase('id-ID').includes(search.toLocaleLowerCase('id-ID'))),
+  )
+  function exportAgendaCsv(){
+    const quote=(value:string)=>`"${value.replaceAll('"','""')}"`
+    const contents=['Tanggal,Jenis,Kategori,Nomor,Perihal,Pihak,Status',...filteredAgendaRows.map(row=>
+      [row.date,row.kind,row.category,row.number,row.subject,row.party,row.status].map(value=>quote(String(value||''))).join(','),
+    )].join('\r\n')
+    const url=URL.createObjectURL(new Blob([`\uFEFF${contents}`],{type:'text/csv;charset=utf-8'}))
+    const anchor=document.createElement('a')
+    anchor.href=url
+    anchor.download=`buku-agenda-persuratan-${agendaYear}-${agendaMonth}.csv`
+    anchor.click()
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }
   if(!session) return <div className="letter-app"><div className="sso-state"><div className="sso-card"><div className="brand-mark">7</div><span className="eyebrow">SUPER APP · SMAN 7 MAROS</span><h1>{sessionReady?'Sesi masuk tidak ditemukan':'Memverifikasi sesi masuk'}</h1><p>{sessionReady?error||'Persuratan menggunakan sesi login dari Super App. Kembali ke halaman utama untuk masuk.':'Memeriksa sesi Super App…'}</p>{sessionReady&&onBack&&<button className="primary" onClick={onBack}><ChevronLeft size={17}/> Kembali ke Super App</button>}</div></div></div>
-  return <><div className="letter-app"><div className="app-shell">
+  return <><div className={`letter-app${page==='agenda'?' is-printing-agenda':''}`}><div className="app-shell">
     <header className="portal-header">
       <button className="brand brand-button" onClick={()=>setPage('dashboard')} aria-label="Buka dashboard Persuratan"><div className="brand-mark small">{schoolSettings?.logo_url&&/^https?:\/\//i.test(schoolSettings.logo_url)?<img src={schoolSettings.logo_url} alt="" width="39" height="39"/>:'7'}</div><div><b>{schoolSettings?.school_name||'SMAN 7 MAROS'}</b><small>Persuratan Digital</small></div></button>
       <div className="portal-actions">{onBack&&<button className="back-portal" onClick={onBack}><ChevronLeft size={17}/> Super App</button>}<button className="icon-btn notification" onClick={()=>setModal({type:'notifications'})} aria-label="Notifikasi"><Bell size={19}/>{notifications.some(n=>!n.is_read)&&<i/>}</button><div className="top-user"><div className="avatar">{(person?.username||session.user.email||'U')[0].toUpperCase()}</div><span><b>{person?.username||session.user.email}</b><small>{role?roleLabels[role]:person?.role||'Pengguna'}</small></span></div></div>
@@ -2774,13 +3075,19 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
                   setRequestData(Object.fromEntries((nextTemplate?.fields_schema||[])
                     .filter(field=>{
                       const normalized=field.name.toLocaleLowerCase('id-ID')
-                      return field.type==='auto_user'||USER_TOKEN_NAMES.has(normalized)||SCHOOL_PROFILE_TOKEN_NAMES.has(normalized)||BURSAR_TOKEN_NAMES.has(normalized)
+                      return field.type==='auto_user'||USER_TOKEN_NAMES.has(normalized)||SCHOOL_TOKEN_NAMES.has(normalized)||BURSAR_TOKEN_NAMES.has(normalized)||SUBJECT_TOKEN_NAMES.has(normalized)
                     })
                     .map(field=>{
                       const normalized=field.name.toLocaleLowerCase('id-ID')
-                      const value=SCHOOL_PROFILE_TOKEN_NAMES.has(normalized)||BURSAR_TOKEN_NAMES.has(normalized)
-                        ? schoolOfficerTokenValue(normalized,schoolSettings,signatories)
-                        : normalized==='nama'?myName:normalized==='nip'?myNip:myPosition
+                      const subject=selectedSubject??(role==='guru_staf'?selfSubject:null)
+                      const subjectValue=subjectTokenValues(subject)[normalized]
+                      const value=SCHOOL_TOKEN_NAMES.has(normalized)
+                        ? (normalized==='nama_kepala_sekolah'||normalized==='nip_kepala_sekolah'
+                          ?schoolOfficerTokenValue(normalized,schoolSettings,signatories)
+                          :schoolProfileTokenValue(normalized,schoolSettings))
+                        : BURSAR_TOKEN_NAMES.has(normalized)
+                          ?schoolOfficerTokenValue(normalized,schoolSettings,signatories)
+                          : subjectValue??(normalized==='nama'?myName:normalized==='nip'?myNip:normalized==='jabatan'?myPosition:'')
                       return [field.name,value]
                     })))
                   setPersonFields({})
@@ -2796,6 +3103,16 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
                 <span className="requester-identity-icon"><UserRound size={18}/></span>
                 <div><small>IDENTITAS PENGAJU · OTOMATIS</small><strong>{myName||'Memuat identitas...'}</strong><span>{[myNip,myPosition].filter(Boolean).join(' · ')||'Data akun terhubung melalui Data Induk'}</span></div>
               </div>}
+              {selectedTemplateRecord&&canSearchLetterSubjects&&<div className="letter-subject-picker span-2">
+                <label htmlFor="letter-subject-search">Subjek surat (opsional) · Cari Siswa / Pegawai</label>
+                <input id="letter-subject-search" type="search" value={subjectSearch} onChange={event=>{const value=event.target.value;setSubjectSearch(value);if(value.trim().length<2){setSubjectOptions([]);setSubjectLoading(false);setSubjectError('')}}} placeholder="Cari nama, NIS, NISN, NIP, atau nomor HP"/>
+                {subjectLoading&&<small role="status">Mencari data subjek...</small>}
+                {subjectError&&<small className="letter-subject-error" role="alert">Data auto-fill subjek: {subjectError}</small>}
+                {subjectOptions.length>0&&<div className="letter-subject-results" role="listbox" aria-label="Hasil pencarian subjek">{subjectOptions.map(subject=><button type="button" role="option" aria-selected={selectedSubject?.id===subject.id} key={`${subject.kind}:${subject.id}`} onClick={()=>chooseSubject(subject)}><b>{subject.full_name}</b><span>{subject.kind==='student'?'Siswa':'Pegawai'} · {[subject.nisn||subject.nis||subject.nip,subject.class_name].filter(Boolean).join(' · ')}</span></button>)}</div>}
+                {selectedSubject&&<div className="letter-selected-subject"><span>Subjek terpilih: <b>{selectedSubject.full_name}</b> · {selectedSubject.kind==='student'?'Siswa':'Pegawai'}</span><button type="button" className="secondary" onClick={()=>chooseSubject(null)}>Hapus subjek</button></div>}
+                {!selectedSubject&&role==='guru_staf'&&selfSubject&&<small>Identitas guru/tendik akun Anda tersedia untuk auto-fill token.</small>}
+                {!selectedSubject&&role==='guru_staf'&&!selfSubject&&subjectError&&<small className="letter-subject-error" role="alert">Identitas akun sendiri tidak dapat dimuat: {subjectError}</small>}
+              </div>}
               <label className="span-2">Perihal pengajuan<input value={form.subject||''} onChange={event=>setForm(previous=>({...previous,subject:event.target.value}))} placeholder="Perihal surat" required/></label>
               <label className="tte-request-toggle span-2">
                 <input type="checkbox" checked={requestTteKepsek} onChange={event=>setRequestTteKepsek(event.target.checked)}/>
@@ -2808,7 +3125,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
                 .map(renderTemplateField)}
               {selectedTemplateRecord?.requires_principal_approval&&<p className="letter-approval-hint span-2">Format ini memerlukan persetujuan Kepala Sekolah setelah pemeriksaan Kepala Tata Usaha.</p>}
               <div className="span-2 form-actions">
-                <button type="button" className="secondary" onClick={()=>{setRequestDraftId(null);setRequestTteKepsek(false);setPage('requests')}}>Batal</button>
+                <button type="button" className="secondary" onClick={()=>{setRequestDraftId(null);setRequestTteKepsek(false);setSelectedSubject(null);setRequestSubjectIdentity(null);setPage('requests')}}>Batal</button>
                 <button type="submit" className="secondary" value="draft" disabled={busy||!profileReady}>Simpan Draft</button>
                 <button type="submit" className="primary" value="submit" disabled={busy||!profileReady||!selectedTemplate}>Kirim Pengajuan <Send size={16}/></button>
               </div>
@@ -2872,6 +3189,18 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
           })}</div>
           {!outgoing.length&&<p className="muted">Belum ada pencatatan surat keluar terpisah.</p>}
         </DataPanel>}
+        {page==='agenda'&&<div className="panel letter-agenda-panel">
+         <div className="panel-head"><div><h3>Buku Agenda Surat Masuk & Keluar</h3><p>Rekap metadata surat masuk, surat terbit, dan SKL ber-TTE yang dapat Anda akses.</p></div><div className="letter-agenda-actions"><button type="button" className="secondary" onClick={exportAgendaCsv}><Download size={16}/> Ekspor CSV</button><button type="button" className="secondary" onClick={()=>window.print()}><Printer size={16}/> Cetak</button></div></div>
+         <div className="letter-agenda-filters">
+           <label>Bulan<select value={agendaMonth} onChange={event=>setAgendaMonth(event.target.value)}><option value="all">Semua bulan</option>{INDONESIAN_MONTHS.map((month,index)=><option key={month} value={String(index+1)}>{month}</option>)}</select></label>
+           <label>Tahun<select value={agendaYear} onChange={event=>setAgendaYear(event.target.value)}><option value="all">Semua tahun</option>{agendaYears.map(year=><option key={year} value={year}>{year}</option>)}</select></label>
+           <label>Kategori<select value={agendaCategory} onChange={event=>setAgendaCategory(event.target.value)}><option value="all">Semua kategori</option>{agendaCategories.map(category=><option key={category} value={category}>{category}</option>)}</select></label>
+           <label className="letter-agenda-search">Cari<input type="search" value={search} onChange={event=>setSearch(event.target.value)} placeholder="Nomor, perihal, pihak..."/></label>
+         </div>
+         <div className="table-wrap"><table className="letter-agenda-table"><thead><tr><th>Tanggal</th><th>Jenis</th><th>Nomor / Perihal</th><th>Kategori</th><th>Pihak terkait</th><th>Status</th></tr></thead><tbody>
+           {filteredAgendaRows.map(row=><tr key={row.id}><td>{new Date(`${row.date.slice(0,10)}T12:00:00`).toLocaleDateString('id-ID',{dateStyle:'medium'})}</td><td>{row.kind}</td><td><b>{row.number||'Nomor belum tercatat'}</b><small>{row.subject}</small></td><td>{row.category}</td><td>{row.party}</td><td><span className="soft-tag">{row.status}</span></td></tr>)}
+         </tbody></table>{!filteredAgendaRows.length&&<div className="table-empty"><BookOpen size={25}/><b>Belum ada agenda pada filter ini</b><span>Periksa kembali bulan, tahun, atau kategori.</span></div>}</div>
+        </div>}
         {page==='dispositions'&&<DataPanel title="Disposisi surat masuk" subtitle="Teruskan instruksi kepada petugas dan pantau tindak lanjut surat masuk." search={search} setSearch={setSearch} action={canManageDispositions&&incoming.length?()=>{setDispositionDraft({incoming_id:'',assigned_to:'',instruction:'',due_date:''});setModal({type:'disposition'})}:undefined} actionLabel="Buat Disposisi">
           <div className="disposition-list">
             {filteredDispositions.map(disposition=>{
@@ -2937,7 +3266,7 @@ export default function LettersApp({onBack,currentUser,initialStudentPrefill,onS
         </div>
         <section className="template-tagging-studio">
           <div className="template-studio-section-head"><div><strong>Tagging Studio</strong><small>Pilih teks di editor lalu sisipkan token untuk menjadikannya variabel.</small></div><Settings2 size={18}/></div>
-          <div className="template-token-buttons">{['nama','NIP','jabatan','nomor_surat','tanggal_terbit','penandatangan','nip_penandatangan','perihal','lampiran','tujuan','hari_tanggal','jam','tempat','agenda'].map(token=><button type="button" key={token} onClick={()=>insertTemplateToken(token)}>{`{${token}}`}</button>)}</div>
+          <div className="template-token-groups">{TEMPLATE_TOKEN_GROUPS.map(group=><div className="template-token-group" key={group.label}><strong>{group.label}</strong><div className="template-token-buttons">{group.tokens.map(token=><button type="button" key={`${group.label}:${token}`} onClick={()=>insertTemplateToken(token)}>{`{${token}}`}</button>)}</div></div>)}</div>
           <div className="template-custom-token"><input value={tokenDraft} onChange={event=>setTokenDraft(event.target.value)} placeholder="nama_variabel_kustom"/><button type="button" className="secondary" onClick={()=>{const token=tokenDraft.trim().replace(/[^a-zA-Z0-9_]/g,'_');if(token){insertTemplateToken(token);setTokenDraft('')}}}>Sisipkan token kustom</button></div>
         </section>
         <div className="template-studio-workspace">

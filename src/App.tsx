@@ -25,6 +25,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  Monitor,
   Package,
   PanelLeftClose,
   Pencil,
@@ -78,6 +79,7 @@ import KeuanganDigital from "./KeuanganDigital";
 import PersuratanModule from "./PersuratanModule";
 import { GuestAccountAccess, GuestServicePortal } from "./features/guest/GuestAccess";
 import ParentPortal from "./features/parent/ParentPortal";
+import KioskDisplay from "./features/kiosk/KioskDisplay";
 import { SchoolProvider } from "./context/SchoolContext";
 import { useSchoolContext } from "./context/useSchoolContext";
 import { logAppActivity } from "./services/activityLogService";
@@ -203,6 +205,7 @@ const moduleStatuses: Record<string, AppStatus> = {
   "Laporan & Analitik": "active",
   "Pengguna": "active",
   "Pengaturan": "active",
+  "Kiosk Display": "active",
 };
 
 const navGroups = [
@@ -806,6 +809,7 @@ const roleAccess: Record<string, string[]> = {
     "Laporan & Analitik",
     "Pengguna",
     "Pengaturan",
+    "Kiosk Display",
   ],
   kepala_sekolah: [
     "Dashboard",
@@ -837,6 +841,7 @@ const roleAccess: Record<string, string[]> = {
     "Pemilihan OSIS",
     "Laporan & Analitik",
     "Pengumuman Kelulusan",
+    "Kiosk Display",
   ],
   kepala_tata_usaha: [
     "Dashboard",
@@ -3543,6 +3548,9 @@ if (currentUser.role === "tamu") {
 if (currentUser.role === "orang_tua") {
   return <ParentPortal currentUser={currentUser} />;
 }
+if (activePage === "Kiosk Display" && ["super_admin", "operator"].includes(currentUser.role)) {
+  return <KioskDisplay onExit={() => setActivePage("Dashboard")} />;
+}
 
 if (!isSuperAdmin && moduleEnabledOverrides[activePage] === false && activePage !== "Dashboard") {
   return (
@@ -3880,6 +3888,11 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
                       : <>Selamat datang {dashboardUserName} di<br /><span>Super App SMAN 7 Maros!</span></>}</h1>
                     <p>Satu pintu untuk mengelola layanan dan aktivitas sekolah dengan lebih mudah, cepat, dan terintegrasi.</p>
                     <button className="welcome-button" onClick={() => document.getElementById("app-directory")?.scrollIntoView({ behavior: "smooth" })}>Jelajahi aplikasi <ArrowRight size={17} /></button>
+                    {["super_admin", "operator"].includes(currentUser.role) && (
+                      <button className="welcome-button" type="button" onClick={() => setActivePage("Kiosk Display")}>
+                        <Monitor size={17} /> Buka Display Lobi
+                      </button>
+                    )}
                   </div>
                   <div className="welcome-art" aria-hidden="true">
                     <div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" />

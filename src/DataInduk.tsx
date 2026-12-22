@@ -34,6 +34,8 @@ import {
   Pencil,
   Trash2,
   UserRoundPlus,
+  Eye,
+  X,
 } from "lucide-react";
 
 type MenuDataInduk = "siswa" | "guru" | "kelas" | "sekolah" | "excel" | "riwayat";
@@ -72,8 +74,18 @@ type Student = {
   birth_date: string | null;
   gender: string | null;
   status: string;
+  address?: string | null;
+  parent_name?: string | null;
   parent_phone: string | null;
   class: { name: string } | null;
+};
+type Student360Data = {
+  attendance: { attendance_date: string; status: string }[];
+  graduation: { status: string; skl_number: string; average_score: number | null; updated_at: string }[];
+  library: { borrowed_at: string; due_at: string | null; returned_at: string | null; books: { title: string }[] | null }[];
+  inventory: { borrowed_at: string; due_at: string | null; returned_at: string | null; status: string; inv_assets: { name: string }[] | null }[];
+  letters: { id: string; subject: string; status: string; created_at: string; issued_at: string | null }[];
+  errors: string[];
 };
 
 type Teacher = {
@@ -562,6 +574,9 @@ export default function DataInduk({ userRole = "", userId = "" }: DataIndukProps
 const [loadingStudents, setLoadingStudents] = useState(false);
 const [studentError, setStudentError] = useState("");
 const [studentNotice, setStudentNotice] = useState("");
+const [student360Target, setStudent360Target] = useState<Student | null>(null);
+const [student360Data, setStudent360Data] = useState<Student360Data | null>(null);
+const [student360Loading, setStudent360Loading] = useState(false);
 const [studentReloadVersion, setStudentReloadVersion] = useState(0);
   const studentsLoadedRef = useRef(false);
   const studentLoadRequestRef = useRef(0);
@@ -694,6 +709,8 @@ const fetchStudentRows = useCallback(async (signal?: AbortSignal): Promise<Stude
         birth_date,
         gender,
         status,
+        address,
+        parent_name,
         parent_phone
       `)
       .order("full_name", { ascending: true })
@@ -707,6 +724,80 @@ const fetchStudentRows = useCallback(async (signal?: AbortSignal): Promise<Stude
     if (page.length < pageSize) return rows;
   }
 }, []);
+
+useEffect(() => {
+  if (!student360Target) return;
+  let active = true;
+  const loadStudent360 = async () => {
+    setStudent360Loading(true);
+    setStudent360Data(null);
+    try {
+      const lettersQuery = student360Target.nisn
+        ? supabase.from("letter_requests")
+          .select("id,subject,status,created_at,issued_at")
+          .contains("form_data", { nisn: student360Target.nisn })
+          .order("created_at", { ascending: false })
+          .limit(30)
+        : Promise.resolve({ data: [], error: null });
+      const [attendance, graduation, library, inventory, letters] = await Promise.all([
+        supabase.from("attendance_records")
+          .select("attendance_date,status")
+          .eq("student_id", student360Target.id)
+          .order("attendance_date", { ascending: false })
+          .limit(60),
+        supabase.from("graduation_records")
+          .select("status,skl_number,average_score,updated_at")
+          .eq("student_id", student360Target.id)
+          .order("updated_at", { ascending: false })
+          .limit(5),
+        supabase.from("library_loans")
+          .select("borrowed_at,due_at,returned_at,books:library_books(title)")
+          .eq("student_id", student360Target.id)
+          .order("borrowed_at", { ascending: false })
+          .limit(20),
+        supabase.from("inv_loans")
+          .select("borrowed_at,due_at,returned_at,status,inv_assets(name)")
+          .eq("student_id", student360Target.id)
+          .order("borrowed_at", { ascending: false })
+          .limit(20),
+        lettersQuery,
+      ]);
+      if (!active) return;
+      const errors = [
+        attendance.error && `Kehadiran: ${attendance.error.message}`,
+        graduation.error && `Kelulusan: ${graduation.error.message}`,
+        library.error && `Perpustakaan: ${library.error.message}`,
+        inventory.error && `Inventaris: ${inventory.error.message}`,
+        letters.error && `Riwayat surat: ${letters.error.message}`,
+      ].filter((message): message is string => Boolean(message));
+      setStudent360Data({
+        attendance: attendance.data ?? [],
+        graduation: graduation.data ?? [],
+        library: library.data ?? [],
+        inventory: inventory.data ?? [],
+        letters: letters.data ?? [],
+        errors,
+      });
+    } catch (error) {
+      if (!active) return;
+      setStudent360Data({
+        attendance: [],
+        graduation: [],
+        library: [],
+        inventory: [],
+        letters: [],
+        errors: [`Profil lintas modul gagal dimuat: ${error instanceof Error ? error.message : String(error)}`],
+      });
+    } finally {
+      if (active) setStudent360Loading(false);
+    }
+  };
+  const timer = window.setTimeout(() => void loadStudent360(), 0);
+  return () => {
+    active = false;
+    window.clearTimeout(timer);
+  };
+}, [student360Target]);
 
 useEffect(() => {
   if (activeMenu !== "siswa" || studentsLoadedRef.current) return;
@@ -3615,6 +3706,26 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
           box-shadow: 0 24px 70px #0f172a35;
         }
 
+        .di-student-360 { width: min(100%, 980px); }
+        .di-student-360-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 14px; }
+        .di-student-360-head p { margin: 6px 0 0; color: #64748b; }
+        .di-360-section { min-width: 0; padding: 15px; border: 1px solid #e2e8f0; border-radius: 13px; background: #fff; }
+        .di-360-section h4 { margin: 0 0 10px; color: #243b53; }
+        .di-360-section p,.di-360-section small { color: #64748b; }
+        .di-360-section dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px 18px; margin: 0; }
+        .di-360-section dl div { min-width: 0; }
+        .di-360-section dt { color: #64748b; font-size: 11px; font-weight: 700; }
+        .di-360-section dd { margin: 3px 0 0; color: #243b53; overflow-wrap: anywhere; }
+        .di-360-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-top: 12px; }
+        .di-360-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 8px 0; border-top: 1px solid #eef2f6; color: #516579; font-size: 12px; }
+        .di-360-row span { min-width: 0; overflow-wrap: anywhere; }
+        .di-360-row b { flex: 0 0 auto; color: #243b53; }
+        .di-360-privacy { margin: 13px 0 0; color: #64748b; font-size: 11px; }
+        @media(max-width:640px) {
+          .di-360-grid,.di-360-section dl { grid-template-columns: 1fr; }
+          .di-student-360 { padding: 16px; }
+        }
+
         .di-bulk-form h3 {
           margin: 0;
           color: #172b4d;
@@ -5711,6 +5822,16 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
                             </td>
                           )}
                           <td>
+                            {["super_admin", "operator", "kepala_sekolah", "guru", "guru_bk", "wali_kelas"].includes(userRole) && (
+                              <button
+                                type="button"
+                                className="di-button"
+                                onClick={() => setStudent360Target(student)}
+                                aria-label={`Lihat profil ringkas ${student.full_name}`}
+                              >
+                                <Eye size={14} /> Profil 360°
+                              </button>
+                            )}
                             {userRole === "super_admin" && (
                               <button
                                 type="button"
@@ -5866,6 +5987,64 @@ const filteredAuditEntries = auditEntries.filter((entry) => {
           </>
         )}
       </section>
+      {student360Target && createPortal(
+        <div className="di-modal-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setStudent360Target(null);
+        }}>
+          <section className="di-bulk-form di-student-360" role="dialog" aria-modal="true" aria-labelledby="student-360-title">
+            <header className="di-student-360-head">
+              <div>
+                <h3 id="student-360-title">Profil Ringkas 360° Siswa</h3>
+                <p>{student360Target.full_name} · {studentClassName(student360Target) || "Kelas belum ditentukan"}</p>
+              </div>
+              <button type="button" className="di-button" onClick={() => setStudent360Target(null)} aria-label="Tutup profil siswa"><X size={16}/></button>
+            </header>
+            {student360Loading && <p role="status">Memuat ringkasan lintas modul...</p>}
+            {student360Data?.errors.map((message) => <p className="di-notice di-audit-error" role="alert" key={message}>{message}</p>)}
+            <section className="di-360-section">
+              <h4>Biodata Data Induk</h4>
+              <dl>
+                <div><dt>NIS / NISN</dt><dd>{student360Target.nis || "—"} / {student360Target.nisn}</dd></div>
+                <div><dt>Tempat, tanggal lahir</dt><dd>{[student360Target.birth_place, student360Target.birth_date].filter(Boolean).join(", ") || "—"}</dd></div>
+                <div><dt>Jenis kelamin</dt><dd>{student360Target.gender || "—"}</dd></div>
+                <div><dt>Alamat</dt><dd>{student360Target.address || "—"}</dd></div>
+                <div><dt>Orang tua / wali</dt><dd>{student360Target.parent_name || "—"}</dd></div>
+                <div><dt>Kontak orang tua</dt><dd>{student360Target.parent_phone || "—"}</dd></div>
+              </dl>
+            </section>
+            <div className="di-360-grid">
+              <section className="di-360-section">
+                <h4>Rekap Kehadiran</h4>
+                <p>{student360Data?.attendance.length ?? 0} catatan terbaru</p>
+                {student360Data?.attendance.slice(0, 8).map((item, index) => <div className="di-360-row" key={`${item.attendance_date}:${index}`}><span>{item.attendance_date}</span><b>{item.status}</b></div>)}
+                {!student360Loading && !student360Data?.attendance.length && <small>Belum ada catatan kehadiran yang dapat diakses.</small>}
+              </section>
+              <section className="di-360-section">
+                <h4>Kelulusan / Nilai SKL</h4>
+                {student360Data?.graduation.map((item, index) => <div className="di-360-row" key={`${item.updated_at}:${index}`}><span>{item.status} · SKL {item.skl_number || "belum bernomor"}</span><b>{item.average_score == null ? "—" : `${item.average_score}`}</b></div>)}
+                {!student360Loading && !student360Data?.graduation.length && <small>Belum ada data kelulusan yang dapat diakses.</small>}
+              </section>
+              <section className="di-360-section">
+                <h4>Peminjaman Buku</h4>
+                {student360Data?.library.map((item, index) => <div className="di-360-row" key={`${item.borrowed_at}:${index}`}><span>{item.books?.[0]?.title || "Buku"} · {item.due_at ? `Jatuh tempo ${item.due_at}` : "tanpa tenggat"}</span><b>{item.returned_at ? "Kembali" : "Aktif"}</b></div>)}
+                {!student360Loading && !student360Data?.library.length && <small>Tidak ada peminjaman buku yang dapat diakses.</small>}
+              </section>
+              <section className="di-360-section">
+                <h4>Tanggungan Inventaris</h4>
+                {student360Data?.inventory.map((item, index) => <div className="di-360-row" key={`${item.borrowed_at}:${index}`}><span>{item.inv_assets?.[0]?.name || "Aset"} · {item.due_at ? `Batas ${item.due_at}` : "tanpa tenggat"}</span><b>{item.status}</b></div>)}
+                {!student360Loading && !student360Data?.inventory.length && <small>Tidak ada tanggungan inventaris yang dapat diakses.</small>}
+              </section>
+              <section className="di-360-section">
+                <h4>Riwayat Surat / SKL</h4>
+                {student360Data?.letters.map((item) => <div className="di-360-row" key={item.id}><span>{item.subject} · {item.created_at.slice(0, 10)}</span><b>{item.status}</b></div>)}
+                {!student360Loading && !student360Data?.letters.length && <small>Belum ada riwayat surat yang dapat diakses.</small>}
+              </section>
+            </div>
+            <p className="di-360-privacy">Catatan konseling BK tidak ditampilkan pada profil ini. Data setiap modul tetap mengikuti izin RLS akun Anda.</p>
+          </section>
+        </div>,
+        document.body,
+      )}
       {parentLinkTarget && userRole === "super_admin" && (
         <div className="di-modal-backdrop">
           <section className="di-bulk-form" role="dialog" aria-modal="true" aria-labelledby="parent-link-title">
