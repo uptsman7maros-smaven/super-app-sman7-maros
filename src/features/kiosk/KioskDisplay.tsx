@@ -101,7 +101,9 @@ export default function KioskDisplay({ onExit }: { onExit: () => void }) {
       const parsed = parseQrState(qrResult.data);
       if (parsed) {
         setQrState(parsed);
-        setServerOffset(serverClockOffset(parsed.server_now));
+        const offset = serverClockOffset(parsed.server_now);
+        setServerOffset(offset);
+        setNow(syncedNow(offset));
       }
       else failures.push("Data QR kehadiran tidak sesuai format.");
     }

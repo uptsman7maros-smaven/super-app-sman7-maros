@@ -136,7 +136,9 @@ function DashboardDateTime() {
       if (active && !error) {
         const row = Array.isArray(data) ? data[0] : data;
         if (row && typeof row === "object" && "server_now" in row && typeof row.server_now === "string") {
-          setServerOffset(serverClockOffset(row.server_now));
+          const offset = serverClockOffset(row.server_now);
+          setServerOffset(offset);
+          setNow(syncedNow(offset));
         }
       }
     };
