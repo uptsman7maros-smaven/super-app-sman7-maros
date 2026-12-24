@@ -33,6 +33,9 @@ type RkasItem = {
   budget_amount: number;
   source_name?: string | null;
 };
+type RkasSyncStatus = RkasItem & {
+  sync_status: "Tersinkron" | "Belum Cocok";
+};
 type Vendor = { id?: string; name: string; tagline: string; address: string; phone: string; responsible_name: string; logo_url: string; is_active?: boolean };
 type Official = { id?: string; official_role: string; full_name: string; nip: string; position: string; is_active?: boolean };
 type Template = { id?: string; code: string; name: string; orientation: "portrait" | "landscape"; html_content: string; number_pattern: string; is_active: boolean; is_builtin?: boolean };
@@ -291,6 +294,132 @@ function parseAccountCodeLineLines(pages: PdfTextLine[][], sourceName: string): 
   return records;
 }
 
+function parseAnnualRkasPdfLines(pages: PdfTextLine[][], sourceName: string): RkasItem[] {
+  const records: RkasItem[] = [];
+  const seen = new Set<string>();
+  let componentCode = "";
+  let componentName = "";
+  let subActivityCode = "";
+  let subActivityName = "";
+
+  for (const lines of pages) {
+    const header = lines.find(line =>
+      line.items.some(item => /Kode Utama/i.test(normalizedPdfText(item.str)))
+      && line.items.some(item => /Kegiatan Utama/i.test(normalizedPdfText(item.str))),
+    );
+    const headerItems = header?.items ?? [];
+    const x = (pattern: RegExp, fallback: number) =>
+      headerItems.find(item => pattern.test(normalizedPdfText(item.str)))?.transform[4] ?? fallback;
+    const componentX = x(/Kode Utama/i, 23);
+    const componentNameX = x(/Kegiatan Utama/i, 95);
+    const subCodeX = x(/Kode Sub/i, 181);
+    const subNameX = x(/Sub Kegiatan/i, 265);
+    const accountX = x(/Kode Rekening/i, 355);
+    const activityX = x(/Kegiatan \(Miring\)|Kegiatan/i, 467);
+    const uraianX = x(/Uraian Barang|Uraian/i, 621);
+    const budgetX = x(/Anggaran/i, 764);
+
+    for (const line of lines) {
+      const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
+      if (
+        !fullText
+        || /RKAS\s+(TAHUNAN|Tahunan)|DATA\s+TERSTRUKTUR|KODE\s+UTAMA|Kode\s+Utama/i.test(fullText)
+        || /Kertas Kerja|Halaman\s+\d+\s+dari\s+\d+|Komite Sekolah|Kepala Sekolah|Bendahara|NIP\./i.test(fullText)
+        || /^A\.\s+PENERIMAAN/i.test(fullText)
+        || /^B\.\s+BELANJA/i.test(fullText)
+      ) continue;
+
+      const componentText = textItemsInColumn(line, componentX - 12, componentNameX - 8);
+      const componentNameText = textItemsInColumn(line, componentNameX - 8, subCodeX - 8);
+      const subText = textItemsInColumn(line, subCodeX - 12, subNameX - 8);
+      const subNameText = textItemsInColumn(line, subNameX - 8, accountX - 8);
+      const accountText = textItemsInColumn(line, accountX - 12, activityX - 8);
+      const activityText = textItemsInColumn(line, activityX - 8, uraianX - 8);
+      const uraianText = textItemsInColumn(line, uraianX - 8, budgetX - 8);
+      const budgetText = textItemsInColumn(line, budgetX - 8, Number.POSITIVE_INFINITY);
+
+      const componentMatch = componentText.match(/\b\d{2}\.\d{2}\b/)?.[0] ?? "";
+      const subMatch = subText.match(/\d{2}(?:\.\d{2})*/)?.[0] ?? "";
+      const normalizedSubCode = /^\d{2}(?:\.\d{2})+$/.test(subMatch)
+        ? subMatch
+        : subMatch.match(/^\d{2}\.\d{2}\.\d{2}$/)?.[0] ?? "";
+      const accountMatch = accountText.match(/\d+(?:\.\d+)+/)?.[0]
+        ?? fullText.match(/\d+(?:\.\d+)+/)?.[0]
+        ?? "";
+
+      if (componentMatch) {
+        componentCode = componentMatch;
+        if (componentNameText) componentName = componentNameText;
+      }
+      if (normalizedSubCode) {
+        subActivityCode = normalizedSubCode;
+        if (subNameText) subActivityName = subNameText;
+      }
+
+      if (!accountMatch) continue;
+      const activityName = activityText
+        || normalizedPdfText(line.items
+          .filter(isItalicPdfItem)
+          .filter(item => (item.transform[4] ?? 0) >= activityX - 8)
+          .filter(item => (item.transform[4] ?? 0) < uraianX)
+          .map(item => item.str)
+          .join(" "));
+      const uraianName = normalizedPdfText(
+        `${uraianText || ""}${budgetText && !uraianText ? ` ${budgetText}` : ""}`,
+      ).replace(/\d{1,3}(?:[.\s]\d{3})*(?:,\d+)?$/, "").trim();
+      const description = normalizedPdfText(
+        `${activityName ? `${activityName} ` : ""}${uraianName}`.trim(),
+      );
+      if (!description) continue;
+      const key = `${subActivityCode}|${accountMatch}|${description}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      records.push({
+        activity_name: activityName || componentName,
+        sub_activity_name: subActivityName,
+        component_code: componentCode,
+        sub_activity_code: subActivityCode,
+        program_code: subActivityCode,
+        account_code: accountMatch,
+        item_description: description,
+        quantity: 1,
+        unit_name: "",
+        unit_price: indonesianPdfNumber(budgetText),
+        budget_amount: indonesianPdfNumber(budgetText),
+        source_name: sourceName,
+      });
+    }
+  }
+
+  return records.filter(row =>
+    /^\d+(?:\.\d+)+$/.test(row.account_code)
+    && row.item_description
+  );
+}
+
+function normalizeRkasText(value: string): string {
+  return normalizedPdfText(value)
+    .toLocaleLowerCase("id-ID")
+    .replace(/^\d{3,}\.\s*/, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function rkasTextSimilarity(a: string, b: string): number {
+  const left = normalizeRkasText(a);
+  const right = normalizeRkasText(b);
+  if (!left || !right) return 0;
+  if (left === right) return 1;
+  if (left.includes(right) || right.includes(left)) return 0.92;
+  const leftWords = new Set(left.split(" ").filter(word => word.length > 2));
+  const rightWords = new Set(right.split(" ").filter(word => word.length > 2));
+  if (!leftWords.size || !rightWords.size) return 0;
+  let matches = 0;
+  for (const word of leftWords) if (rightWords.has(word)) matches++;
+  return matches / Math.max(leftWords.size, rightWords.size);
+}
+
 function parseRkasPdfLines(pages: PdfTextLine[][], sourceName: string): RkasItem[] {
   const records: RkasItem[] = [];
   let activityName = "";
@@ -523,7 +652,39 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     },
   });
   const [accountPreview, setAccountPreview] = useState<AccountCode[]>([]);
-  const [rkasPreview, setRkasPreview] = useState<RkasItem[]>([]);
+  const [rkasAnnualPreview, setRkasAnnualPreview] = useState<RkasItem[]>([]);
+  const [rkasMonthlyPreview, setRkasMonthlyPreview] = useState<RkasItem[]>([]);
+  const rkasSyncPreview = useMemo<RkasSyncStatus[]>(() => {
+    return rkasMonthlyPreview.map(monthly => {
+      let bestMatch: RkasItem | null = null;
+      let bestSimilarity = 0;
+      for (const annual of rkasAnnualPreview) {
+        if (
+          (annual.sub_activity_code && monthly.sub_activity_code
+            && annual.sub_activity_code !== monthly.sub_activity_code)
+          || (annual.account_code && monthly.account_code
+            && annual.account_code !== monthly.account_code)
+        ) continue;
+        const similarity = rkasTextSimilarity(annual.item_description, monthly.item_description);
+        if (similarity > bestSimilarity) {
+          bestSimilarity = similarity;
+          bestMatch = annual;
+        }
+      }
+      const match = bestSimilarity >= 0.72 ? bestMatch : null;
+      if (!match) return { ...monthly, sync_status: "Belum Cocok" as const };
+      return {
+        ...monthly,
+        activity_name: match.activity_name || monthly.activity_name,
+        sub_activity_name: match.sub_activity_name || monthly.sub_activity_name,
+        component_code: match.component_code || monthly.component_code,
+        sub_activity_code: match.sub_activity_code || monthly.sub_activity_code,
+        account_code: match.account_code || monthly.account_code,
+        budget_amount: monthly.budget_amount || match.budget_amount,
+        sync_status: "Tersinkron" as const,
+      };
+    });
+  }, [rkasAnnualPreview, rkasMonthlyPreview]);
 
   const [form, setForm] = useState({
     year_number: new Date().getFullYear(),
@@ -658,7 +819,21 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     setAccountPreview(rows);
   };
 
-  const importRkas = async (file: File) => {
+  const readPdfPages = async (file: File): Promise<PdfTextLine[][]> => {
+    const pdfjs = await import("pdfjs-dist");
+    const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+    pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+    const document = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pages: PdfTextLine[][] = [];
+    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
+      const page = await document.getPage(pageNumber);
+      const content = await page.getTextContent();
+      pages.push(pdfTextLines(content.items));
+    }
+    return pages;
+  };
+
+  const importAnnualRkas = async (file: File) => {
     setMessage("Membaca RKAS...");
     let rows: RkasItem[] = [];
     if (/\.xlsx?$/i.test(file.name)) {
@@ -703,20 +878,42 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
         };
       }).filter(row => row.item_description);
     } else if (/\.pdf$/i.test(file.name)) {
-      const pdfjs = await import("pdfjs-dist");
-      const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-      pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-      const document = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-      const pages: PdfTextLine[][] = [];
-      for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
-        const page = await document.getPage(pageNumber);
-        const content = await page.getTextContent();
-        pages.push(pdfTextLines(content.items));
-      }
-      rows = parseRkasPdfLines(pages, file.name);
+      rows = parseAnnualRkasPdfLines(await readPdfPages(file), file.name);
     }
-    setRkasPreview(rows);
-    setMessage(rows.length ? `${rows.length} baris RKAS berhasil dibaca.` : "Tidak ada baris tabel RKAS yang terdeteksi.");
+    setRkasAnnualPreview(rows);
+    setMessage(rows.length ? `${rows.length} baris RKAS Tahunan berhasil dibaca.` : "Tidak ada baris RKAS Tahunan yang terdeteksi.");
+  };
+
+  const importMonthlyRkas = async (file: File) => {
+    setMessage("Membaca RKAS bulanan...");
+    if (/\.pdf$/i.test(file.name)) {
+      const rows = parseRkasPdfLines(await readPdfPages(file), file.name);
+      setRkasMonthlyPreview(rows);
+      setMessage(rows.length ? `${rows.length} baris RKAS Bulanan berhasil dibaca.` : "Tidak ada baris RKAS Bulanan yang terdeteksi.");
+      return;
+    }
+    if (/\.xlsx?$/i.test(file.name)) {
+      const XLSX = await import("xlsx");
+      const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      const raw = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "", raw: false });
+      const rows = raw.map(row => ({
+        activity_name: String(row["Kegiatan"] ?? ""),
+        sub_activity_name: String(row["Sub Kegiatan"] ?? ""),
+        component_code: String(row["Kode Komponen"] ?? ""),
+        sub_activity_code: String(row["Kode Sub"] ?? row["Kode Sub Kegiatan"] ?? row["Kode Program"] ?? ""),
+        program_code: String(row["Kode Program"] ?? ""),
+        account_code: String(row["Kode Rekening"] ?? "").match(/\d+(?:\.\d+)+/)?.[0] ?? "",
+        item_description: String(row["Uraian"] ?? row["Uraian Barang/Jasa"] ?? ""),
+        quantity: indonesianPdfNumber(String(row["Volume"] ?? "0")),
+        unit_name: String(row["Satuan"] ?? ""),
+        unit_price: indonesianPdfNumber(String(row["Tarif Harga"] ?? row["Harga Satuan"] ?? "0")),
+        budget_amount: indonesianPdfNumber(String(row["Jumlah/Total"] ?? row["Anggaran"] ?? "0")),
+        source_name: file.name,
+      })).filter(row => row.item_description);
+      setRkasMonthlyPreview(rows);
+      setMessage(`${rows.length} baris RKAS Bulanan dibaca.`);
+    }
   };
 
   const saveAccountPreview = async () => {
@@ -727,9 +924,40 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
   };
 
   const saveRkasPreview = async () => {
-    if (!isAdmin || !rkasPreview.length) return;
-    const { error } = await supabase.from("lpj_rkas_items").insert(rkasPreview);
-    setMessage(error ? `Gagal menyimpan RKAS: ${error.message}` : "RKAS berhasil disinkronkan.");
+    if (!isAdmin) return;
+    const synchronized = rkasSyncPreview.length ? rkasSyncPreview : rkasAnnualPreview;
+    if (!synchronized.length) return;
+    const payload = synchronized.map(row => ({
+      activity_name: row.activity_name || "",
+      sub_activity_name: row.sub_activity_name || "",
+      component_code: row.component_code || "",
+      sub_activity_code: row.sub_activity_code || "",
+      program_code: row.program_code || row.sub_activity_code || "",
+      account_code: row.account_code.match(/\d+(?:\.\d+)+/)?.[0] ?? row.account_code,
+      item_description: row.item_description,
+      quantity: row.quantity,
+      unit_name: row.unit_name,
+      unit_price: row.unit_price,
+      budget_amount: row.budget_amount,
+      source_name: row.source_name,
+    }));
+    const { data: existing } = await supabase
+      .from("lpj_rkas_items")
+      .select("id,sub_activity_code,account_code,item_description");
+    const existingKeys = new Set((existing ?? []).map(row =>
+      `${row.sub_activity_code}|${row.account_code}|${normalizeRkasText(String(row.item_description))}`,
+    ));
+    const newRows = payload.filter(row => !existingKeys.has(
+      `${row.sub_activity_code}|${row.account_code}|${normalizeRkasText(row.item_description)}`,
+    ));
+    let error: { message: string } | null = null;
+    if (newRows.length) {
+      const result = await supabase.from("lpj_rkas_items").insert(newRows);
+      error = result.error;
+    }
+    setMessage(error
+      ? `Gagal menyimpan RKAS: ${error.message}`
+      : `RKAS disimpan: ${newRows.length} baris baru, ${payload.length - newRows.length} baris sudah ada dan tidak ditimpa.`);
     await reload();
   };
 
@@ -981,31 +1209,76 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
             </article>
 
             <article>
-              <h3>Impor & Sinkronisasi RKAS</h3>
-              <label className="lpj-upload"><Upload size={16} /> PDF / XLSX / CSV<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={event => { const file = event.target.files?.[0]; if (file) void importRkas(file); }} /></label>
-              {rkasPreview.length > 0 && <div className="lpj-rkas-preview">
-                <div className="lpj-rkas-preview-head">
-                  <span>Kode Program</span>
-                  <span>Kode Rekening</span>
-                  <span>Uraian Barang/Jasa</span>
-                  <span>Volume</span>
-                  <span>Satuan</span>
-                  <span>Tarif Harga</span>
-                  <span>Jumlah/Total</span>
-                  <span></span>
+              <h3>Impor & Sinkronisasi RKAS Tahunan/Bulanan</h3>
+              <div className="lpj-rkas-import-options">
+                <label className="lpj-upload"><Upload size={16} /> 1. PDF RKAS Tahunan (.pdf/.xlsx/.csv)<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={event => { const file = event.target.files?.[0]; if (file) void importAnnualRkas(file); }} /></label>
+                <label className="lpj-upload"><Upload size={16} /> 2. PDF RKAS Bulanan (.pdf/.xlsx)<input type="file" accept=".pdf,.xlsx,.xls" onChange={event => { const file = event.target.files?.[0]; if (file) void importMonthlyRkas(file); }} /></label>
+              </div>
+
+              {rkasAnnualPreview.length > 0 && (
+                <div className="lpj-rkas-preview">
+                  <h4>Pratinjau RKAS Tahunan</h4>
+                  <div className="lpj-rkas-preview-head lpj-rkas-annual-head">
+                    <span>Kegiatan Utama</span><span>Kode Sub</span><span>Sub Kegiatan</span><span>Kode Rekening</span><span>Kegiatan (Miring)</span><span>Anggaran</span><span></span>
+                  </div>
+                  {rkasAnnualPreview.map((row, index) => (
+                    <div className="lpj-rkas-preview-row lpj-rkas-annual-row" key={index}>
+                      <input aria-label="Kegiatan Utama" value={row.activity_name} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, activity_name: event.target.value } : item))} />
+                      <input aria-label="Kode Sub" value={row.sub_activity_code ?? ""} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_code: event.target.value, program_code: event.target.value } : item))} />
+                      <input aria-label="Sub Kegiatan" value={row.sub_activity_name ?? ""} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_name: event.target.value } : item))} />
+                      <input aria-label="Kode Rekening" value={row.account_code} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, account_code: event.target.value } : item))} />
+                      <input aria-label="Uraian Barang/Jasa" value={row.item_description} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, item_description: event.target.value } : item))} />
+                      <input aria-label="Anggaran" type="number" min="0" value={row.budget_amount} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, budget_amount: Number(event.target.value), unit_price: Number(event.target.value) } : item))} />
+                      <button type="button" className="lpj-icon-button" aria-label="Hapus baris" onClick={() => setRkasAnnualPreview(previous => previous.filter((_, i) => i !== index))}><Trash2 size={15} /></button>
+                    </div>
+                  ))}
                 </div>
-                {rkasPreview.map((row, index) => <div className="lpj-rkas-preview-row" key={index}>
-                  <input aria-label="Kode Program" value={row.program_code ?? ""} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, program_code: event.target.value } : item))} />
-                  <input aria-label="Kode Rekening" value={row.account_code} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, account_code: event.target.value } : item))} />
-                  <input aria-label="Uraian Barang/Jasa" value={row.item_description} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, item_description: event.target.value } : item))} />
-                  <input aria-label="Volume" type="number" min="0" step="0.0001" value={row.quantity} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, quantity: Number(event.target.value) } : item))} />
-                  <input aria-label="Satuan" value={row.unit_name} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, unit_name: event.target.value } : item))} />
-                  <input aria-label="Tarif Harga" type="number" min="0" value={row.unit_price} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, unit_price: Number(event.target.value) } : item))} />
-                  <input aria-label="Jumlah/Total" type="number" min="0" value={row.budget_amount} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, budget_amount: Number(event.target.value) } : item))} />
-                  <button type="button" className="lpj-icon-button" aria-label="Hapus baris" onClick={() => setRkasPreview(previous => previous.filter((_, i) => i !== index))}><Trash2 size={15} /></button>
-                </div>)}
-              </div>}
-              {rkasPreview.length > 0 && <button type="button" className="lpj-primary" onClick={() => void saveRkasPreview()}>Simpan {rkasPreview.length} baris RKAS</button>}
+              )}
+
+              {rkasMonthlyPreview.length > 0 && (
+                <div className="lpj-rkas-preview">
+                  <h4>Pratinjau RKAS Bulanan</h4>
+                  <div className="lpj-rkas-preview-head lpj-rkas-monthly-head">
+                    <span>No. Urut</span><span>Kode Program/Sub</span><span>Kode Rekening</span><span>Uraian</span><span>Volume</span><span>Satuan</span><span>Tarif Harga</span><span>Total</span><span></span>
+                  </div>
+                  {rkasMonthlyPreview.map((row, index) => (
+                    <div className="lpj-rkas-preview-row lpj-rkas-monthly-row" key={index}>
+                      <input aria-label="No. Urut" value={index + 1} readOnly />
+                      <input aria-label="Kode Program/Sub" value={row.sub_activity_code ?? row.program_code ?? ""} onChange={event => setRkasMonthlyPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_code: event.target.value, program_code: event.target.value } : item))} />
+                      <input aria-label="Kode Rekening" value={row.account_code} onChange={event => setRkasMonthlyPreview(previous => previous.map((item, i) => i === index ? { ...item, account_code: event.target.value } : item))} />
+                      <input aria-label="Uraian" value={row.item_description} onChange={event => setRkasMonthlyPreview(previous => previous.map((item, i) => i === index ? { ...item, item_description: event.target.value } : item))} />
+                      <input aria-label="Volume" type="number" min="0" step="0.0001" value={row.quantity} onChange={event => setRkasMonthlyPreview(previous => previous.map((item, i) => i === index ? { ...item, quantity: Number(event.target.value) } : item))} />
+                      <input aria-label="Satuan" value={row.unit_name} onChange={event => setRkasMonthlyPreview(previous => previous.map((item, i) => i === index ? { ...item, unit_name: event.target.value } : item))} />
+                      <input aria-label="Tarif Harga" type="number" min="0" value={row.unit_price} onChange={event => setRkasMonthlyPreview(previous => previous.map((item, i) => i === index ? { ...item, unit_price: Number(event.target.value) } : item))} />
+                      <input aria-label="Jumlah/Total" type="number" min="0" value={row.budget_amount} onChange={event => setRkasMonthlyPreview(previous => previous.map((item, i) => i === index ? { ...item, budget_amount: Number(event.target.value) } : item))} />
+                      <button type="button" className="lpj-icon-button" aria-label="Hapus baris" onClick={() => setRkasMonthlyPreview(previous => previous.filter((_, i) => i !== index))}><Trash2 size={15} /></button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {rkasSyncPreview.length > 0 && (
+                <div className="lpj-rkas-preview">
+                  <h4>Hasil Sinkronisasi Tahunan - Bulanan</h4>
+                  <div className="lpj-rkas-preview-head lpj-rkas-sync-head">
+                    <span>Kegiatan Utama</span><span>Sub Kegiatan</span><span>Kegiatan</span><span>Kode Rekening</span><span>Uraian + Volume/Satuan/Tarif/Total</span><span>Status</span>
+                  </div>
+                  {rkasSyncPreview.map((row, index) => (
+                    <div className="lpj-rkas-preview-row lpj-rkas-sync-row" key={index}>
+                      <span>{row.activity_name || "-"}</span>
+                      <span>{row.sub_activity_code} {row.sub_activity_name}</span>
+                      <span>{row.activity_name || "-"}</span>
+                      <span>{row.account_code}</span>
+                      <span>{row.item_description} · {row.quantity} {row.unit_name} · {rupiah(row.unit_price)} · {rupiah(row.budget_amount)}</span>
+                      <strong className={row.sync_status === "Tersinkron" ? "lpj-sync-ok" : "lpj-sync-missing"}>{row.sync_status}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(rkasAnnualPreview.length > 0 || rkasMonthlyPreview.length > 0) && <button type="button" className="lpj-primary" onClick={() => void saveRkasPreview()}>
+                Simpan RKAS ({rkasSyncPreview.filter(row => row.sync_status === "Tersinkron").length} tersinkron, {rkasSyncPreview.filter(row => row.sync_status === "Belum Cocok").length} belum cocok)
+              </button>}
             </article>
 
             <article>
