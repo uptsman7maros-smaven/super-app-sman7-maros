@@ -78,6 +78,7 @@ import SmavenLearn from "./SmavenLearn";
 import Inventaris from "./InventarisDigital";
 import KeuanganDigital from "./KeuanganDigital";
 import PersuratanModule from "./PersuratanModule";
+import LpjModule from "./features/lpj/LpjModule";
 import { GuestAccountAccess, GuestServicePortal } from "./features/guest/GuestAccess";
 import ParentPortal from "./features/parent/ParentPortal";
 import KioskDisplay from "./features/kiosk/KioskDisplay";
@@ -188,6 +189,7 @@ const apps: AppItem[] = [
   { name: "Data Induk", description: "Data siswa, guru, dan kelas", icon: Users, color: "#3976F6", bg: "#E9F0FF", category: "Akademik" },
   { name: "Absensi Digital", description: "Absensi siswa dan guru", icon: CalendarCheck, color: "#089B79", bg: "#DDF8EF", category: "Akademik" },
   { name: "Persuratan", description: "Surat masuk, keluar, dan disposisi", icon: Mail, color: "#8754E8", bg: "#F0E8FF", category: "Administrasi" },
+  { name: "Laporan Pertanggung Jawaban", description: "LPJ belanja, RKAS, dan cetak dokumen BOSP", icon: ClipboardList, color: "#A16207", bg: "#FEF3C7", category: "Administrasi" },
   { name: "Perpustakaan", description: "Katalog dan peminjaman buku", icon: BookOpen, color: "#D97706", bg: "#FFF0D9", category: "Layanan" },
   { name: "Inventaris", description: "Aset, barang, dan ruangan", icon: Package, color: "#E35475", bg: "#FFE7ED", category: "Administrasi" },
   { name: "Keuangan", description: "Anggaran dan laporan keuangan", icon: Wallet, color: "#0D91B5", bg: "#DDF6FC", category: "Administrasi" },
@@ -206,6 +208,7 @@ const moduleStatuses: Record<string, AppStatus> = {
   "Data Induk": "active",
   "Absensi Digital": "active",
   "Persuratan": "active",
+  "Laporan Pertanggung Jawaban": "active",
   "Perpustakaan": "active",
   "Inventaris": "active",
   "Keuangan": "active",
@@ -227,6 +230,7 @@ const navGroups = [
     { label: "Data Induk", icon: Users },
     { label: "Absensi Digital", icon: CalendarCheck },
     { label: "Persuratan", icon: Mail },
+    { label: "Laporan Pertanggung Jawaban", icon: ClipboardList },
     { label: "Perpustakaan", icon: BookOpen },
     { label: "Inventaris", icon: Package },
     { label: "Keuangan", icon: Wallet },
@@ -810,6 +814,7 @@ const roleAccess: Record<string, string[]> = {
     "Data Induk",
     "Absensi Digital",
     "Persuratan",
+    "Laporan Pertanggung Jawaban",
     "Perpustakaan",
     "Inventaris",
     "Keuangan",
@@ -895,6 +900,7 @@ const roleAccess: Record<string, string[]> = {
     "Dashboard",
     "Persuratan",
     "Absensi Digital",
+    "Laporan Pertanggung Jawaban",
   ],
   tata_usaha: [
     "Dashboard",
@@ -3592,6 +3598,7 @@ const moduleFullscreenComponents: Partial<Record<string, ReactNode>> = {
   "Inventaris": <Inventaris userRole={currentUser.role} additionalRoles={currentUser.additional_roles} />,
   "Keuangan": <KeuanganDigital userRole={currentUser.role} />,
   "Persuratan": <PersuratanModule currentUser={currentUser} onBack={() => setActivePage(letterReturnPage)} initialStudentPrefill={parentLetterPrefill} onStudentPrefillHandled={handleStudentPrefillHandled} />,
+  "Laporan Pertanggung Jawaban": <LpjModule currentUser={{ id: currentUser.id, role: currentUser.role, full_name: currentUser.full_name, username: currentUser.username }} />,
   "Akademik": <Akademik currentUser={currentUser} userRole={currentUser.role} />,
   "SMAVEN Learn": <SmavenLearn currentUser={currentUser} userRole={currentUser.role} userName={currentUser.full_name} />,
   "Kesiswaan": <KesiswaanBK key="kesiswaan" currentUser={currentUser} userRole={currentUser.role} module="kesiswaan" canAccessKesiswaan={canAccessKesiswaan} onOpenParentLetter={openParentLetter} />,
