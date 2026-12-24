@@ -24,6 +24,7 @@ type RkasItem = {
   sub_activity_name: string;
   component_code?: string;
   sub_activity_code?: string;
+  program_code?: string;
   account_code: string;
   item_description: string;
   quantity: number;
@@ -123,19 +124,295 @@ function normalizedPdfText(value: string): string {
   return value.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function isRepeatedPdfHeaderOrFooter(value: string): boolean {
-  const text = normalizedPdfText(value).toLocaleUpperCase("id-ID");
-  return (
-    /KODE\s+KOMPONEN|KOMPONEN\s+BARU|KODE\s+SUB\s+KEGIATAN|SUB\s+KEGIATAN|(^|\s)SNP($|\s)/i.test(text)
-    || /ARKAS\s+BOS\s+2026/i.test(text)
-    || /(^|\s)TOTAL(?:\s|$)/i.test(text)
-  );
-}
-
 function isItalicPdfItem(item: PdfTextItem): boolean {
   const fontName = (item.fontName ?? "").toLocaleLowerCase("id-ID");
   const skew = item.transform[2] ?? 0;
   return /italic|oblique/.test(fontName) || Math.abs(skew) > 0.001;
+}
+
+function textItemsInColumn(line: PdfTextLine, minX: number, maxX: number): string {
+  return normalizedPdfText(line.items
+    .filter(item => {
+      const x = item.transform[4] ?? 0;
+      return x >= minX && x < maxX;
+    })
+    .map(item => item.str)
+    .join(" "));
+}
+
+function indonesianPdfNumber(value: string): number {
+  const normalized = normalizedPdfText(value).replace(/[^\d.,]/g, "");
+  if (!normalized) return 0;
+  if (/[,]/.test(normalized)) {
+    const [whole, decimal] = normalized.split(",");
+    return Number(`${whole.replace(/[.\s]/g, "")}.${decimal.replace(/\D/g, "")}`) || 0;
+  }
+  return Number(normalized.replace(/\./g, "").replace(/\D/g, "")) || 0;
+}
+
+function isRepeatedReferenceHeader(value: string): boolean {
+  const text = normalizedPdfText(value).toLocaleUpperCase("id-ID");
+  if (/^REFERENSI\s+KODE/i.test(text) || /^HIERARKI\s*:/.test(text)) return true;
+  if (/KODE\s+KOMPONEN|KOMPONEN\s+BARU|KODE\s+SUB\s+KEGIATAN|SUB\s+KEGIATAN\s*\(?.*URAIAN/i.test(text)) return true;
+  if (/^SNP$/i.test(text)) return true;
+  if (/ARKAS\s+BOS\s+2026/i.test(text) || /HALAMAN\s+\d+\s+DARI\s+\d+/i.test(text)) return true;
+  return /\bTOTAL\b/i.test(text) && /\b2026\b/.test(text);
+}
+
+function parseReferencePdfLines(pages: PdfTextLine[][], sourceName: string): AccountCode[] {
+  const records: AccountCode[] = [];
+  const seen = new Set<string>();
+
+  for (const lines of pages) {
+    const header = lines.find(line =>
+      line.items.some(item => /KODE\s+KOMPONEN/i.test(normalizedPdfText(item.str)))
+      && line.items.some(item => /SUB\s+KEGIATAN/i.test(normalizedPdfText(item.str)))
+    );
+    const headerItems = header?.items ?? [];
+    const componentHeader = headerItems.find(item => /KODE\s+KOMPONEN/i.test(normalizedPdfText(item.str)));
+    const componentNameHeader = headerItems.find(item => /KOMPONEN\s+BARU/i.test(normalizedPdfText(item.str)));
+    const subCodeHeader = headerItems.find(item => /KODE\s+SUB\s+KEGIATAN/i.test(normalizedPdfText(item.str)));
+    const subNameHeader = headerItems.find(item => /SUB\s+KEGIATAN/i.test(normalizedPdfText(item.str)) && !/KODE/i.test(normalizedPdfText(item.str)));
+    const snpHeader = headerItems.find(item => /^SNP$/i.test(normalizedPdfText(item.str)));
+
+    const componentCodeX = componentHeader ? (componentHeader.transform[4] ?? 46) : 46;
+    const componentNameX = componentNameHeader ? (componentNameHeader.transform[4] ?? 128) : 128;
+    const subCodeX = subCodeHeader ? (subCodeHeader.transform[4] ?? 350) : 350;
+    const subNameX = subNameHeader ? (subNameHeader.transform[4] ?? 444) : 444;
+    const snpX = snpHeader ? (snpHeader.transform[4] ?? 766) : 766;
+
+    for (const line of lines) {
+      const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
+      if (!fullText || isRepeatedReferenceHeader(fullText)) continue;
+
+      const componentCode = textItemsInColumn(line, componentCodeX - 18, componentNameX - 8);
+      const componentName = textItemsInColumn(line, componentNameX - 8, subCodeX - 8);
+      const subCode = textItemsInColumn(line, subCodeX - 18, subNameX - 8);
+      const subName = textItemsInColumn(line, subNameX - 8, snpX - 8);
+      const snp = textItemsInColumn(line, snpX - 8, Number.POSITIVE_INFINITY);
+
+      const componentMatch = componentCode.match(/\b\d{2}\.\d{2}\b/)?.[0]
+        ?? fullText.match(/\b(\d{2}\.\d{2})\s+\D/i)?.[1]
+        ?? "";
+      const subMatch = subCode.match(/\b\d{2}\.\d{2}\.\d{2}\b/)?.[0]
+        ?? fullText.match(/\b\d{2}\.\d{2}\.(\d{2})\b/)?.[0]
+        ?? "";
+      if (!/^\d{2}\.\d{2}$/.test(componentMatch) || !/^\d{2}\.\d{2}\.\d{2}$/.test(subMatch)) continue;
+
+      const exactComponentName = componentName.match(/\d{2}\.\d{2}/) ? "" : componentName;
+      const exactSubName = subName.match(/\d{2}\.\d{2}\.\d{2}/) ? "" : subName;
+      const snpValue = snp && !/^\d{2}\.\d{2}/.test(snp) ? snp : "";
+      const key = `${componentMatch}|${subMatch}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      records.push({
+        code: subMatch,
+        description: exactSubName || exactComponentName,
+        component_code: componentMatch,
+        component_name: exactComponentName,
+        sub_activity_code: subMatch,
+        sub_activity_name: exactSubName,
+        snp: snpValue,
+        source_name: sourceName,
+      });
+    }
+
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
+      const subCode = textItemsInColumn(line, subCodeX - 18, subNameX - 8).match(/\b\d{2}\.\d{2}\.\d{2}\b/)?.[0] ?? "";
+      if (!subCode) continue;
+      const componentCode = textItemsInColumn(line, componentCodeX - 18, componentNameX - 8).match(/\b\d{2}\.\d{2}\b/)?.[0] ?? "";
+      if (!/^\d{2}\.\d{2}$/.test(componentCode)) continue;
+      const record = records.find(row => row.component_code === componentCode && row.sub_activity_code === subCode);
+      if (!record) continue;
+
+      const componentParts: Array<{ y: number; text: string }> = record.component_name
+        ? [{ y: line.y, text: record.component_name }]
+        : [];
+      const subParts: Array<{ y: number; text: string }> = record.sub_activity_name
+        ? [{ y: line.y, text: record.sub_activity_name }]
+        : [];
+      for (let neighborIndex = Math.max(0, index - 4); neighborIndex <= Math.min(lines.length - 1, index + 4); neighborIndex++) {
+        const neighbor = lines[neighborIndex];
+        if (Math.abs(neighbor.y - line.y) > 18) continue;
+        const neighborSubCode = textItemsInColumn(neighbor, subCodeX - 18, subNameX - 8).match(/\b\d{2}\.\d{2}\.\d{2}\b/)?.[0] ?? "";
+        if (neighborSubCode && neighborSubCode !== subCode) continue;
+        const componentText = textItemsInColumn(neighbor, componentNameX - 8, subCodeX - 8);
+        const subText = textItemsInColumn(neighbor, subNameX - 8, snpX - 8);
+        if (componentText && !componentText.match(/\d{2}\.\d{2}/)) {
+          componentParts.push({ y: neighbor.y, text: componentText });
+        }
+        if (subText && !subText.match(/\d{2}\.\d{2}\.\d{2}/)) {
+          subParts.push({ y: neighbor.y, text: subText });
+        }
+      }
+      record.component_name = [...new Map(componentParts
+        .filter(part => part.text)
+        .sort((a, b) => b.y - a.y)
+        .map(part => [part.text, part] as const)).values()]
+        .map(part => part.text).join(" ");
+      record.sub_activity_name = [...new Map(subParts
+        .filter(part => part.text)
+        .sort((a, b) => b.y - a.y)
+        .map(part => [part.text, part] as const)).values()]
+        .map(part => part.text).join(" ");
+    }
+  }
+
+  return records.filter(row =>
+    /^\d{2}\.\d{2}$/.test(row.component_code ?? "")
+    && /^\d{2}\.\d{2}\.\d{2}$/.test(row.sub_activity_code ?? "")
+  );
+}
+
+function parseAccountCodeLineLines(pages: PdfTextLine[][], sourceName: string): AccountCode[] {
+  const records: AccountCode[] = [];
+  const seen = new Set<string>();
+  for (const lines of pages) {
+    for (const line of lines) {
+      const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
+      if (!fullText || isRepeatedReferenceHeader(fullText) || !/\d/.test(fullText)) continue;
+      const match = fullText.match(/\b\d+(?:\.\d+){5}\b/);
+      if (!match) continue;
+      const code = match[0];
+      if (seen.has(code)) continue;
+      seen.add(code);
+      const description = normalizedPdfText(fullText.replace(code, "").replace(/\b2026\b/g, "").trim());
+      if (!description) continue;
+      records.push({
+        code,
+        description,
+        sub_activity_code: code,
+        sub_activity_name: description,
+        source_name: sourceName,
+      });
+    }
+  }
+  return records;
+}
+
+function parseRkasPdfLines(pages: PdfTextLine[][], sourceName: string): RkasItem[] {
+  const records: RkasItem[] = [];
+  let activityName = "";
+  let componentCode = "";
+  let subActivityCode = "";
+  let subActivityName = "";
+  const seen = new Set<string>();
+
+  for (const lines of pages) {
+    for (const line of lines) {
+      const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
+      if (
+        !fullText
+        || /^RINCIAN\s+KERTAS\s+KERJA/i.test(fullText)
+        || /^TAHUN\s+ANGGARAN/i.test(fullText)
+        || /^A\.\s+PENERIMAAN/i.test(fullText)
+        || /^B\.\s+BELANJA/i.test(fullText)
+        || /^TOTAL\s+PENERIMAAN/i.test(fullText)
+        || /^HALAMAN\s+\d+\s+DARI\s+\d+/i.test(fullText)
+        || /KERTAS\s+KERJA\s+PERBULAN\s+-\s+NPSN/i.test(fullText)
+      ) continue;
+
+      const rowNumber = textItemsInColumn(line, 38, 68).match(/^(\d+)\.?$/)?.[1] ?? "";
+      const accountCode = textItemsInColumn(line, 68, 163).match(/\b\d+(?:\.\d+){4,}\b/)?.[0]
+        ?? fullText.match(/\b\d+(?:\.\d+){5}\b/)?.[0]
+        ?? "";
+
+      const programText = line.items
+        .filter(item => (item.transform[4] ?? 0) >= 163 && (item.transform[4] ?? 0) < 214)
+        .sort((a, b) => (a.transform[4] ?? 0) - (b.transform[4] ?? 0))
+        .map(item => normalizedPdfText(item.str))
+        .filter(Boolean)
+        .map(value => value.match(/\d{2}/)?.[0])
+        .filter((value): value is string => Boolean(value));
+      const programCode = programText.join(".");
+
+      const hierarchyText = textItemsInColumn(line, 214, 570);
+      const italicText = normalizedPdfText(line.items
+        .filter(isItalicPdfItem)
+        .filter(item => (item.transform[4] ?? 0) >= 214)
+        .map(item => item.str)
+        .join(" "));
+
+      const componentMatch = hierarchyText.match(/^\d{2}\.\d{2}$/)
+        ? hierarchyText
+        : fullText.match(/\b(\d{2}\.\d{2})\b/)?.[1] ?? "";
+      const subMatch = hierarchyText.match(/\b\d{2}\.\d{2}\.\d{2}\b/)?.[0]
+        ?? fullText.match(/\b\d{2}\.\d{2}\.\d{2}\b/)?.[0]
+        ?? "";
+
+      if (!rowNumber && !accountCode) {
+        if (/^(Standar|Pelaksanaan|Pengembangan|Kegiatan|Sub\s*Kegiatan)\b/i.test(hierarchyText)) {
+          subActivityName = hierarchyText;
+        }
+        if (/^(Standar)\b/i.test(hierarchyText)) {
+          activityName = hierarchyText;
+          subActivityName = hierarchyText;
+        } else if (/^Pelaksanaan\b/i.test(hierarchyText)) {
+          subActivityName = hierarchyText;
+        } else if (/^Pengembangan|^Kegiatan\b/i.test(hierarchyText)) {
+          activityName = hierarchyText;
+        }
+        if (italicText && !accountCode) activityName = italicText;
+        if (/^\d{2}\.\d{2}$/.test(componentMatch)) componentCode = componentMatch;
+        if (/^\d{2}(?:\.\d{2}){1,2}$/.test(programCode)) {
+          const parts = programCode.split(".");
+          if (parts.length >= 2) componentCode = `${parts[0]}.${parts[1]}`;
+          if (parts.length >= 3) subActivityCode = `${parts[0]}.${parts[1]}.${parts[2]}`;
+        }
+        if (/^\d{2}\.\d{2}\.\d{2}$/.test(subMatch)) {
+          subActivityCode = subMatch;
+          subActivityName = normalizedPdfText(hierarchyText.replace(subMatch, "").trim());
+        }
+        if (/^\d{2}\.\d{2}\.\d{2}/.test(hierarchyText) && !subMatch) {
+          subActivityCode = hierarchyText.match(/^\d{2}\.\d{2}\.\d{2}/)?.[0] ?? subActivityCode;
+        }
+        continue;
+      }
+
+      if (!rowNumber || !accountCode) continue;
+      const itemDescription = textItemsInColumn(line, 214, 570);
+      if (!itemDescription || isRepeatedReferenceHeader(itemDescription) || /^TOTAL\b/i.test(itemDescription)) continue;
+
+      const volume = textItemsInColumn(line, 570, 628);
+      const unitColumn = textItemsInColumn(line, 628, 692);
+      const unitPrice = textItemsInColumn(line, 692, 812);
+      const totalText = textItemsInColumn(line, 812, Number.POSITIVE_INFINITY);
+      const quantityMatch = volume.match(/^([\d.,]+)/)?.[1] ?? "";
+      const quantity = indonesianPdfNumber(quantityMatch);
+      const unitName = unitColumn || normalizedPdfText(volume.replace(quantityMatch, "").replace(/^[\s.-]+/, ""));
+      const unitPriceValue = indonesianPdfNumber(unitPrice);
+      const totalValue = indonesianPdfNumber(totalText);
+
+      const normalizedProgramCode = /^\d{2}\.\d{2}\.\d{2}$/.test(programCode)
+        ? programCode
+        : /^\d{2}(?:\.\d{2}){1,2}$/.test(programCode)
+          ? programCode
+          : programCode;
+      const key = `${normalizedProgramCode}|${accountCode}|${itemDescription}|${quantity}|${unitPriceValue}|${totalValue}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      records.push({
+        activity_name: activityName,
+        sub_activity_name: subActivityName,
+        component_code: componentCode,
+        sub_activity_code: subActivityCode,
+        program_code: normalizedProgramCode,
+        account_code: accountCode,
+        item_description: itemDescription,
+        quantity: quantity || 1,
+        unit_name: unitName,
+        unit_price: unitPriceValue,
+        budget_amount: totalValue,
+        source_name: sourceName,
+      });
+    }
+  }
+
+  return records.filter(row =>
+    row.item_description
+    && /^\d+(?:\.\d+){4,}$/.test(row.account_code)
+  );
 }
 
 function terbilang(value: number): string {
@@ -370,95 +647,15 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
     pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
     const document = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-    const rows: AccountCode[] = [];
-    const seen = new Set<string>();
+    const pages: PdfTextLine[][] = [];
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
       const page = await document.getPage(pageNumber);
       const content = await page.getTextContent();
-      const lines = pdfTextLines(content.items);
-      let columnX: { componentCode: number; componentName: number; subCode: number; subName: number; snp: number } | null = null;
-
-      for (const line of lines) {
-        for (const item of line.items) {
-          const text = normalizedPdfText(item.str).toLocaleUpperCase("id-ID");
-          if (/KODE\s+KOMPONEN/.test(text) && !columnX) columnX = { componentCode: item.transform[4] ?? 0, componentName: (item.transform[4] ?? 0) + 90, subCode: (item.transform[4] ?? 0) + 260, subName: (item.transform[4] ?? 0) + 350, snp: (item.transform[4] ?? 0) + 560 };
-          if (/KOMPONEN\s+BARU/.test(text) && columnX) columnX.componentName = item.transform[4] ?? columnX.componentName;
-          if (/KODE\s+SUB\s+KEGIATAN/.test(text) && columnX) columnX.subCode = item.transform[4] ?? columnX.subCode;
-          if (/SUB\s+KEGIATAN/.test(text) && columnX) columnX.subName = item.transform[4] ?? columnX.subName;
-          if (/^SNP$/.test(text) && columnX) columnX.snp = item.transform[4] ?? columnX.snp;
-        }
-      }
-
-      for (const line of lines) {
-        const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
-        if (!fullText || isRepeatedPdfHeaderOrFooter(fullText)) continue;
-
-        let componentCode = "";
-        let componentName = "";
-        let subCode = "";
-        let subName = "";
-        let snp = "";
-
-        if (columnX) {
-          const columns = {
-            componentCode: [] as string[],
-            componentName: [] as string[],
-            subCode: [] as string[],
-            subName: [] as string[],
-            snp: [] as string[],
-          };
-          for (const item of line.items) {
-            const x = item.transform[4] ?? 0;
-            const distances = [
-              [Math.abs(x - columnX.componentCode), "componentCode"],
-              [Math.abs(x - columnX.componentName), "componentName"],
-              [Math.abs(x - columnX.subCode), "subCode"],
-              [Math.abs(x - columnX.subName), "subName"],
-              [Math.abs(x - columnX.snp), "snp"],
-            ] as const;
-            const nearest = [...distances].sort((a, b) => a[0] - b[0])[0]?.[1];
-            if (nearest) columns[nearest].push(normalizedPdfText(item.str));
-          }
-          componentCode = columns.componentCode.join(" ");
-          componentName = columns.componentName.join(" ");
-          subCode = columns.subCode.join(" ");
-          subName = columns.subName.join(" ");
-          snp = columns.snp.join(" ");
-        }
-
-        const componentMatch = fullText.match(/\b(\d{2}\.\d{2})\b/);
-        const subMatch = fullText.match(/\b(\d{2}\.\d{2}\.\d{2})\b/);
-        if (!subMatch && !/^\d{2}\.\d{2}/.test(componentCode)) continue;
-
-        componentCode = /^\d{2}\.\d{2}$/.test(componentCode) ? componentCode : (componentMatch?.[1] ?? "");
-        subCode = /^\d{2}\.\d{2}\.\d{2}$/.test(subCode) ? subCode : (subMatch?.[1] ?? "");
-        if (!subCode) continue;
-
-        const remainingText = fullText
-          .replace(componentCode, "")
-          .replace(subCode, "")
-          .replace(/\bSNP\b/gi, "")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (!componentName) componentName = remainingText;
-        if (!subName) subName = remainingText;
-
-        const key = `${componentCode}|${subCode}|${subName}|${snp}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        rows.push({
-          code: subCode,
-          description: subName || remainingText,
-          component_code: componentCode,
-          component_name: componentName,
-          sub_activity_code: subCode,
-          sub_activity_name: subName,
-          snp,
-          source_name: file.name,
-        });
-      }
+      pages.push(pdfTextLines(content.items));
     }
-    setAccountPreview(rows.filter(row => row.component_code && row.sub_activity_code));
+    let rows = parseReferencePdfLines(pages, file.name);
+    if (!rows.length) rows = parseAccountCodeLineLines(pages, file.name);
+    setAccountPreview(rows);
   };
 
   const importRkas = async (file: File) => {
@@ -472,6 +669,9 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       rows = raw.map(row => ({
         activity_name: String(row["Kegiatan"] ?? row["KEGIATAN"] ?? ""),
         sub_activity_name: String(row["Sub Kegiatan"] ?? row["SUB KEGIATAN"] ?? ""),
+        component_code: String(row["Kode Komponen"] ?? row["KODE KOMPONEN"] ?? ""),
+        sub_activity_code: String(row["Kode Sub Kegiatan"] ?? row["KODE SUB KEGIATAN"] ?? ""),
+        program_code: String(row["Kode Program"] ?? row["KODE PROGRAM"] ?? ""),
         account_code: String(row["Kode Rekening"] ?? row["KODE REKENING"] ?? ""),
         item_description: String(row["Uraian Barang/Jasa"] ?? row["Uraian"] ?? row["URAIAN"] ?? ""),
         quantity: Number(String(row["Volume"] ?? row["VOLUME"] ?? 0).replace(",", ".")) || 0,
@@ -490,6 +690,9 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
         return {
           activity_name: row["Kegiatan"] ?? row["KEGIATAN"] ?? "",
           sub_activity_name: row["Sub Kegiatan"] ?? row["SUB KEGIATAN"] ?? "",
+          component_code: row["Kode Komponen"] ?? row["KODE KOMPONEN"] ?? "",
+          sub_activity_code: row["Kode Sub Kegiatan"] ?? row["KODE SUB KEGIATAN"] ?? "",
+          program_code: row["Kode Program"] ?? row["KODE PROGRAM"] ?? "",
           account_code: row["Kode Rekening"] ?? row["KODE REKENING"] ?? "",
           item_description: row["Uraian Barang/Jasa"] ?? row["Uraian"] ?? row["URAIAN"] ?? "",
           quantity: Number(row["Volume"] ?? row["VOLUME"] ?? 0) || 0,
@@ -504,64 +707,13 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
       pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
       const document = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-      let activity = "";
-      let componentCode = "";
-      let subActivityCode = "";
-      let subActivityName = "";
+      const pages: PdfTextLine[][] = [];
       for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
         const page = await document.getPage(pageNumber);
         const content = await page.getTextContent();
-        const lines = pdfTextLines(content.items);
-        for (const line of lines) {
-          const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
-          if (!fullText || isRepeatedPdfHeaderOrFooter(fullText) || /ARKAS\s+BOS\s+2026/i.test(fullText)) continue;
-
-          const italicText = normalizedPdfText(line.items
-            .filter(isItalicPdfItem)
-            .map(item => item.str)
-            .join(" "));
-          if (italicText && !/\d/.test(italicText)) {
-            activity = italicText;
-          }
-
-          const componentMatch = fullText.match(/\b(\d{2}\.\d{2})\b/);
-          const subMatch = fullText.match(/\b(\d{2}\.\d{2}\.\d{2})\b/);
-          if (subMatch) {
-            subActivityCode = subMatch[1];
-            subActivityName = normalizedPdfText(fullText.replace(subMatch[1], "").replace(/\bKomponen\b/gi, "").trim());
-          } else if (componentMatch) {
-            componentCode = componentMatch[1];
-          }
-
-          const accountMatches = [...fullText.matchAll(/\b\d+(?:\.\d+){2,}\b/g)]
-            .map(match => match[0])
-            .filter(code => code !== subActivityCode);
-          const accountCode = accountMatches.sort((a, b) => b.length - a.length)[0] ?? "";
-          if (!accountCode) continue;
-
-          const itemDescription = normalizedPdfText(fullText
-            .replace(accountCode, "")
-            .replace(subActivityCode, "")
-            .replace(componentCode, "")
-            .replace(/\s+/g, " ")
-            .trim());
-          if (!itemDescription || isRepeatedPdfHeaderOrFooter(itemDescription)) continue;
-
-          rows.push({
-            activity_name: activity,
-            sub_activity_name: subActivityName,
-            component_code: componentCode,
-            sub_activity_code: subActivityCode,
-            account_code: accountCode,
-            item_description: itemDescription,
-            quantity: 1,
-            unit_name: "paket",
-            unit_price: 0,
-            budget_amount: 0,
-            source_name: file.name,
-          });
-        }
+        pages.push(pdfTextLines(content.items));
       }
+      rows = parseRkasPdfLines(pages, file.name);
     }
     setRkasPreview(rows);
     setMessage(rows.length ? `${rows.length} baris RKAS berhasil dibaca.` : "Tidak ada baris tabel RKAS yang terdeteksi.");
@@ -807,26 +959,52 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
             <article>
               <h3>Impor PDF Kode Rekening</h3>
               <label className="lpj-upload"><Upload size={16} /> Pilih PDF<input type="file" accept=".pdf" onChange={event => { const file = event.target.files?.[0]; if (file) void importAccountPdf(file); }} /></label>
-              {accountPreview.map((row, index) => <div className="lpj-master-row lpj-account-preview-row" key={index}>
-                <input aria-label="Kode Komponen" placeholder="Kode Komponen" value={row.component_code ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, component_code: event.target.value } : item))} />
-                <input aria-label="Komponen Baru" placeholder="Komponen Baru" value={row.component_name ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, component_name: event.target.value } : item))} />
-                <input aria-label="Kode Sub Kegiatan" placeholder="Kode Sub Kegiatan" value={row.sub_activity_code ?? row.code} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_code: event.target.value, code: event.target.value } : item))} />
-                <input aria-label="Sub Kegiatan" placeholder="Sub Kegiatan (Uraian Baru)" value={row.sub_activity_name ?? row.description} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_name: event.target.value, description: event.target.value } : item))} />
-                <input aria-label="SNP" placeholder="SNP" value={row.snp ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, snp: event.target.value } : item))} />
-              </div>)}
+              {accountPreview.length > 0 && <div className="lpj-reference-preview">
+                <div className="lpj-reference-preview-head">
+                  <span>Kode Komponen</span>
+                  <span>Komponen Baru</span>
+                  <span>Kode Sub Kegiatan</span>
+                  <span>Sub Kegiatan</span>
+                  <span>SNP</span>
+                  <span></span>
+                </div>
+                {accountPreview.map((row, index) => <div className="lpj-reference-preview-row" key={index}>
+                  <input aria-label="Kode Komponen" value={row.component_code ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, component_code: event.target.value } : item))} />
+                  <input aria-label="Komponen Baru" value={row.component_name ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, component_name: event.target.value } : item))} />
+                  <input aria-label="Kode Sub Kegiatan" value={row.sub_activity_code ?? row.code} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_code: event.target.value, code: event.target.value } : item))} />
+                  <input aria-label="Sub Kegiatan" value={row.sub_activity_name ?? row.description} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_name: event.target.value, description: event.target.value } : item))} />
+                  <input aria-label="SNP" value={row.snp ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, snp: event.target.value } : item))} />
+                  <button type="button" className="lpj-icon-button" aria-label="Hapus baris" onClick={() => setAccountPreview(previous => previous.filter((_, i) => i !== index))}><Trash2 size={15} /></button>
+                </div>)}
+              </div>}
               {accountPreview.length > 0 && <button type="button" className="lpj-primary" onClick={() => void saveAccountPreview()}>Simpan {accountPreview.length} Kode Rekening</button>}
             </article>
 
             <article>
               <h3>Impor & Sinkronisasi RKAS</h3>
               <label className="lpj-upload"><Upload size={16} /> PDF / XLSX / CSV<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={event => { const file = event.target.files?.[0]; if (file) void importRkas(file); }} /></label>
-              {rkasPreview.length > 0 && <div className="lpj-preview-list">{rkasPreview.slice(0, 20).map((row, index) => <div key={index}>
-                {row.activity_name && <strong className="lpj-italic-activity">Kegiatan: {row.activity_name}</strong>}
-                {row.component_code && <span>Komponen: {row.component_code}</span>}
-                {row.sub_activity_code && <span>Sub Kegiatan: {row.sub_activity_code} {row.sub_activity_name}</span>}
-                <span>{row.account_code} · {row.item_description}</span>
-                <span>{row.quantity} {row.unit_name} · {rupiah(row.unit_price)}</span>
-              </div>)}</div>}
+              {rkasPreview.length > 0 && <div className="lpj-rkas-preview">
+                <div className="lpj-rkas-preview-head">
+                  <span>Kode Program</span>
+                  <span>Kode Rekening</span>
+                  <span>Uraian Barang/Jasa</span>
+                  <span>Volume</span>
+                  <span>Satuan</span>
+                  <span>Tarif Harga</span>
+                  <span>Jumlah/Total</span>
+                  <span></span>
+                </div>
+                {rkasPreview.map((row, index) => <div className="lpj-rkas-preview-row" key={index}>
+                  <input aria-label="Kode Program" value={row.program_code ?? ""} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, program_code: event.target.value } : item))} />
+                  <input aria-label="Kode Rekening" value={row.account_code} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, account_code: event.target.value } : item))} />
+                  <input aria-label="Uraian Barang/Jasa" value={row.item_description} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, item_description: event.target.value } : item))} />
+                  <input aria-label="Volume" type="number" min="0" step="0.0001" value={row.quantity} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, quantity: Number(event.target.value) } : item))} />
+                  <input aria-label="Satuan" value={row.unit_name} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, unit_name: event.target.value } : item))} />
+                  <input aria-label="Tarif Harga" type="number" min="0" value={row.unit_price} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, unit_price: Number(event.target.value) } : item))} />
+                  <input aria-label="Jumlah/Total" type="number" min="0" value={row.budget_amount} onChange={event => setRkasPreview(previous => previous.map((item, i) => i === index ? { ...item, budget_amount: Number(event.target.value) } : item))} />
+                  <button type="button" className="lpj-icon-button" aria-label="Hapus baris" onClick={() => setRkasPreview(previous => previous.filter((_, i) => i !== index))}><Trash2 size={15} /></button>
+                </div>)}
+              </div>}
               {rkasPreview.length > 0 && <button type="button" className="lpj-primary" onClick={() => void saveRkasPreview()}>Simpan {rkasPreview.length} baris RKAS</button>}
             </article>
 
