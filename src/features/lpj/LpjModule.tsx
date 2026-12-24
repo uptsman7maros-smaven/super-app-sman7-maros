@@ -7,11 +7,23 @@ import "./LpjModule.css";
 
 type LpjUser = { id: string; role: string; full_name: string; username: string };
 
-type AccountCode = { id?: string; code: string; description: string; source_name?: string | null };
+type AccountCode = {
+  id?: string;
+  code: string;
+  description: string;
+  component_code?: string;
+  component_name?: string;
+  sub_activity_code?: string;
+  sub_activity_name?: string;
+  snp?: string;
+  source_name?: string | null;
+};
 type RkasItem = {
   id?: string;
   activity_name: string;
   sub_activity_name: string;
+  component_code?: string;
+  sub_activity_code?: string;
   account_code: string;
   item_description: string;
   quantity: number;
@@ -61,6 +73,69 @@ const EMPTY_ITEM: PackageItem = { item_description: "", quantity: 1, unit_name: 
 
 function rupiah(value: number) {
   return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 2 }).format(value || 0);
+}
+
+type PdfTextItem = {
+  str: string;
+  transform: number[];
+  fontName?: string;
+};
+
+type PdfTextLine = {
+  y: number;
+  items: PdfTextItem[];
+};
+
+function pdfTextLines(items: readonly unknown[]): PdfTextLine[] {
+  const textItems = items.filter((item): item is PdfTextItem =>
+    typeof item === "object"
+    && item !== null
+    && "str" in item
+    && "transform" in item
+    && typeof (item as { str?: unknown }).str === "string"
+    && Array.isArray((item as { transform?: unknown }).transform)
+  );
+
+  const sorted = [...textItems].sort((a, b) => {
+    const yDiff = (b.transform[5] ?? 0) - (a.transform[5] ?? 0);
+    if (Math.abs(yDiff) > 1) return yDiff;
+    return (a.transform[4] ?? 0) - (b.transform[4] ?? 0);
+  });
+  const lines: PdfTextLine[] = [];
+  for (const item of sorted) {
+    const y = item.transform[5] ?? 0;
+    let line = lines.find(candidate => Math.abs(candidate.y - y) <= 2.5);
+    if (!line) {
+      line = { y, items: [] };
+      lines.push(line);
+    }
+    line.items.push(item);
+  }
+  return lines
+    .map(line => ({
+      y: line.y,
+      items: [...line.items].sort((a, b) => (a.transform[4] ?? 0) - (b.transform[4] ?? 0)),
+    }))
+    .sort((a, b) => b.y - a.y);
+}
+
+function normalizedPdfText(value: string): string {
+  return value.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function isRepeatedPdfHeaderOrFooter(value: string): boolean {
+  const text = normalizedPdfText(value).toLocaleUpperCase("id-ID");
+  return (
+    /KODE\s+KOMPONEN|KOMPONEN\s+BARU|KODE\s+SUB\s+KEGIATAN|SUB\s+KEGIATAN|(^|\s)SNP($|\s)/i.test(text)
+    || /ARKAS\s+BOS\s+2026/i.test(text)
+    || /(^|\s)TOTAL(?:\s|$)/i.test(text)
+  );
+}
+
+function isItalicPdfItem(item: PdfTextItem): boolean {
+  const fontName = (item.fontName ?? "").toLocaleLowerCase("id-ID");
+  const skew = item.transform[2] ?? 0;
+  return /italic|oblique/.test(fontName) || Math.abs(skew) > 0.001;
 }
 
 function terbilang(value: number): string {
@@ -295,18 +370,95 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
     pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
     const document = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-    let text = "";
+    const rows: AccountCode[] = [];
+    const seen = new Set<string>();
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
       const page = await document.getPage(pageNumber);
       const content = await page.getTextContent();
-      text += content.items.map(item => "str" in item ? item.str : "").join(" ") + "\n";
+      const lines = pdfTextLines(content.items);
+      let columnX: { componentCode: number; componentName: number; subCode: number; subName: number; snp: number } | null = null;
+
+      for (const line of lines) {
+        for (const item of line.items) {
+          const text = normalizedPdfText(item.str).toLocaleUpperCase("id-ID");
+          if (/KODE\s+KOMPONEN/.test(text) && !columnX) columnX = { componentCode: item.transform[4] ?? 0, componentName: (item.transform[4] ?? 0) + 90, subCode: (item.transform[4] ?? 0) + 260, subName: (item.transform[4] ?? 0) + 350, snp: (item.transform[4] ?? 0) + 560 };
+          if (/KOMPONEN\s+BARU/.test(text) && columnX) columnX.componentName = item.transform[4] ?? columnX.componentName;
+          if (/KODE\s+SUB\s+KEGIATAN/.test(text) && columnX) columnX.subCode = item.transform[4] ?? columnX.subCode;
+          if (/SUB\s+KEGIATAN/.test(text) && columnX) columnX.subName = item.transform[4] ?? columnX.subName;
+          if (/^SNP$/.test(text) && columnX) columnX.snp = item.transform[4] ?? columnX.snp;
+        }
+      }
+
+      for (const line of lines) {
+        const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
+        if (!fullText || isRepeatedPdfHeaderOrFooter(fullText)) continue;
+
+        let componentCode = "";
+        let componentName = "";
+        let subCode = "";
+        let subName = "";
+        let snp = "";
+
+        if (columnX) {
+          const columns = {
+            componentCode: [] as string[],
+            componentName: [] as string[],
+            subCode: [] as string[],
+            subName: [] as string[],
+            snp: [] as string[],
+          };
+          for (const item of line.items) {
+            const x = item.transform[4] ?? 0;
+            const distances = [
+              [Math.abs(x - columnX.componentCode), "componentCode"],
+              [Math.abs(x - columnX.componentName), "componentName"],
+              [Math.abs(x - columnX.subCode), "subCode"],
+              [Math.abs(x - columnX.subName), "subName"],
+              [Math.abs(x - columnX.snp), "snp"],
+            ] as const;
+            const nearest = [...distances].sort((a, b) => a[0] - b[0])[0]?.[1];
+            if (nearest) columns[nearest].push(normalizedPdfText(item.str));
+          }
+          componentCode = columns.componentCode.join(" ");
+          componentName = columns.componentName.join(" ");
+          subCode = columns.subCode.join(" ");
+          subName = columns.subName.join(" ");
+          snp = columns.snp.join(" ");
+        }
+
+        const componentMatch = fullText.match(/\b(\d{2}\.\d{2})\b/);
+        const subMatch = fullText.match(/\b(\d{2}\.\d{2}\.\d{2})\b/);
+        if (!subMatch && !/^\d{2}\.\d{2}/.test(componentCode)) continue;
+
+        componentCode = /^\d{2}\.\d{2}$/.test(componentCode) ? componentCode : (componentMatch?.[1] ?? "");
+        subCode = /^\d{2}\.\d{2}\.\d{2}$/.test(subCode) ? subCode : (subMatch?.[1] ?? "");
+        if (!subCode) continue;
+
+        const remainingText = fullText
+          .replace(componentCode, "")
+          .replace(subCode, "")
+          .replace(/\bSNP\b/gi, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!componentName) componentName = remainingText;
+        if (!subName) subName = remainingText;
+
+        const key = `${componentCode}|${subCode}|${subName}|${snp}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push({
+          code: subCode,
+          description: subName || remainingText,
+          component_code: componentCode,
+          component_name: componentName,
+          sub_activity_code: subCode,
+          sub_activity_name: subName,
+          snp,
+          source_name: file.name,
+        });
+      }
     }
-    const rows: AccountCode[] = [];
-    for (const line of text.split(/\n+/)) {
-      const match = line.match(/(?:^|\s)([0-9](?:[.\d]{2,})?)\s+(.{3,})/);
-      if (match) rows.push({ code: match[1].replace(/\s/g, ""), description: match[2].trim(), source_name: file.name });
-    }
-    setAccountPreview(rows);
+    setAccountPreview(rows.filter(row => row.component_code && row.sub_activity_code));
   };
 
   const importRkas = async (file: File) => {
@@ -352,17 +504,63 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
       pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
       const document = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-      let text = "";
+      let activity = "";
+      let componentCode = "";
+      let subActivityCode = "";
+      let subActivityName = "";
       for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
         const page = await document.getPage(pageNumber);
         const content = await page.getTextContent();
-        text += content.items.map(item => "str" in item ? item.str : "").join(" ") + "\n";
-      }
-      let activity = "";
-      for (const line of text.split(/\n+/)) {
-        if (/kegiatan/i.test(line) && !/kode|sub/i.test(line)) activity = line.replace(/^.*kegiatan\s*:?\s*/i, "").trim();
-        const codeMatch = line.match(/([0-9][0-9.-]{4,})/);
-        if (codeMatch) rows.push({ activity_name: activity, sub_activity_name: "", account_code: codeMatch[1], item_description: line.replace(codeMatch[1], "").trim(), quantity: 1, unit_name: "paket", unit_price: 0, budget_amount: 0, source_name: file.name });
+        const lines = pdfTextLines(content.items);
+        for (const line of lines) {
+          const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
+          if (!fullText || isRepeatedPdfHeaderOrFooter(fullText) || /ARKAS\s+BOS\s+2026/i.test(fullText)) continue;
+
+          const italicText = normalizedPdfText(line.items
+            .filter(isItalicPdfItem)
+            .map(item => item.str)
+            .join(" "));
+          if (italicText && !/\d/.test(italicText)) {
+            activity = italicText;
+          }
+
+          const componentMatch = fullText.match(/\b(\d{2}\.\d{2})\b/);
+          const subMatch = fullText.match(/\b(\d{2}\.\d{2}\.\d{2})\b/);
+          if (subMatch) {
+            subActivityCode = subMatch[1];
+            subActivityName = normalizedPdfText(fullText.replace(subMatch[1], "").replace(/\bKomponen\b/gi, "").trim());
+          } else if (componentMatch) {
+            componentCode = componentMatch[1];
+          }
+
+          const accountMatches = [...fullText.matchAll(/\b\d+(?:\.\d+){2,}\b/g)]
+            .map(match => match[0])
+            .filter(code => code !== subActivityCode);
+          const accountCode = accountMatches.sort((a, b) => b.length - a.length)[0] ?? "";
+          if (!accountCode) continue;
+
+          const itemDescription = normalizedPdfText(fullText
+            .replace(accountCode, "")
+            .replace(subActivityCode, "")
+            .replace(componentCode, "")
+            .replace(/\s+/g, " ")
+            .trim());
+          if (!itemDescription || isRepeatedPdfHeaderOrFooter(itemDescription)) continue;
+
+          rows.push({
+            activity_name: activity,
+            sub_activity_name: subActivityName,
+            component_code: componentCode,
+            sub_activity_code: subActivityCode,
+            account_code: accountCode,
+            item_description: itemDescription,
+            quantity: 1,
+            unit_name: "paket",
+            unit_price: 0,
+            budget_amount: 0,
+            source_name: file.name,
+          });
+        }
       }
     }
     setRkasPreview(rows);
@@ -609,14 +807,26 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
             <article>
               <h3>Impor PDF Kode Rekening</h3>
               <label className="lpj-upload"><Upload size={16} /> Pilih PDF<input type="file" accept=".pdf" onChange={event => { const file = event.target.files?.[0]; if (file) void importAccountPdf(file); }} /></label>
-              {accountPreview.map((row, index) => <div className="lpj-master-row" key={index}><input value={row.code} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, code: event.target.value } : item))} /><input value={row.description} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, description: event.target.value } : item))} /></div>)}
+              {accountPreview.map((row, index) => <div className="lpj-master-row lpj-account-preview-row" key={index}>
+                <input aria-label="Kode Komponen" placeholder="Kode Komponen" value={row.component_code ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, component_code: event.target.value } : item))} />
+                <input aria-label="Komponen Baru" placeholder="Komponen Baru" value={row.component_name ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, component_name: event.target.value } : item))} />
+                <input aria-label="Kode Sub Kegiatan" placeholder="Kode Sub Kegiatan" value={row.sub_activity_code ?? row.code} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_code: event.target.value, code: event.target.value } : item))} />
+                <input aria-label="Sub Kegiatan" placeholder="Sub Kegiatan (Uraian Baru)" value={row.sub_activity_name ?? row.description} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_name: event.target.value, description: event.target.value } : item))} />
+                <input aria-label="SNP" placeholder="SNP" value={row.snp ?? ""} onChange={event => setAccountPreview(previous => previous.map((item, i) => i === index ? { ...item, snp: event.target.value } : item))} />
+              </div>)}
               {accountPreview.length > 0 && <button type="button" className="lpj-primary" onClick={() => void saveAccountPreview()}>Simpan {accountPreview.length} Kode Rekening</button>}
             </article>
 
             <article>
               <h3>Impor & Sinkronisasi RKAS</h3>
               <label className="lpj-upload"><Upload size={16} /> PDF / XLSX / CSV<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={event => { const file = event.target.files?.[0]; if (file) void importRkas(file); }} /></label>
-              {rkasPreview.length > 0 && <div className="lpj-preview-list">{rkasPreview.slice(0, 20).map((row, index) => <div key={index}><strong>{row.activity_name}</strong><span>{row.account_code} · {row.item_description}</span><span>{row.quantity} {row.unit_name} · {rupiah(row.unit_price)}</span></div>)}</div>}
+              {rkasPreview.length > 0 && <div className="lpj-preview-list">{rkasPreview.slice(0, 20).map((row, index) => <div key={index}>
+                {row.activity_name && <strong className="lpj-italic-activity">Kegiatan: {row.activity_name}</strong>}
+                {row.component_code && <span>Komponen: {row.component_code}</span>}
+                {row.sub_activity_code && <span>Sub Kegiatan: {row.sub_activity_code} {row.sub_activity_name}</span>}
+                <span>{row.account_code} · {row.item_description}</span>
+                <span>{row.quantity} {row.unit_name} · {rupiah(row.unit_price)}</span>
+              </div>)}</div>}
               {rkasPreview.length > 0 && <button type="button" className="lpj-primary" onClick={() => void saveRkasPreview()}>Simpan {rkasPreview.length} baris RKAS</button>}
             </article>
 
