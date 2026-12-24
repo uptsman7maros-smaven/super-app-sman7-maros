@@ -32,6 +32,14 @@ type RkasItem = {
   unit_price: number;
   budget_amount: number;
   source_name?: string | null;
+  kode_utama?: string;
+  kegiatan_utama?: string;
+  kode_sub?: string;
+  sub_kegiatan?: string;
+  kode_rekening?: string;
+  kegiatan?: string;
+  uraian?: string;
+  anggaran?: number;
 };
 type RkasSyncStatus = RkasItem & {
   sync_status: "Tersinkron" | "Belum Cocok";
@@ -297,95 +305,118 @@ function parseAccountCodeLineLines(pages: PdfTextLine[][], sourceName: string): 
 function parseAnnualRkasPdfLines(pages: PdfTextLine[][], sourceName: string): RkasItem[] {
   const records: RkasItem[] = [];
   const seen = new Set<string>();
-  let componentCode = "";
-  let componentName = "";
-  let subActivityCode = "";
-  let subActivityName = "";
-
   for (const lines of pages) {
-    const header = lines.find(line =>
-      line.items.some(item => /Kode Utama/i.test(normalizedPdfText(item.str)))
-      && line.items.some(item => /Kegiatan Utama/i.test(normalizedPdfText(item.str))),
-    );
-    const headerItems = header?.items ?? [];
-    const x = (pattern: RegExp, fallback: number) =>
-      headerItems.find(item => pattern.test(normalizedPdfText(item.str)))?.transform[4] ?? fallback;
-    const componentX = x(/Kode Utama/i, 23);
-    const componentNameX = x(/Kegiatan Utama/i, 95);
-    const subCodeX = x(/Kode Sub/i, 181);
-    const subNameX = x(/Sub Kegiatan/i, 265);
-    const accountX = x(/Kode Rekening/i, 355);
-    const activityX = x(/Kegiatan \(Miring\)|Kegiatan/i, 467);
-    const uraianX = x(/Uraian Barang|Uraian/i, 621);
-    const budgetX = x(/Anggaran/i, 764);
+    const headerText = lines
+      .filter(line => line.y >= 511)
+      .flatMap(line => line.items.map(item => normalizedPdfText(item.str)))
+      .join(" ");
+    const isStructured =
+      /Kode Utama/i.test(headerText)
+      && /Kegiatan Utama/i.test(headerText)
+      && /Kode Sub/i.test(headerText)
+      && /Sub Kegiatan/i.test(headerText)
+      && /Kode Rekening/i.test(headerText)
+      && /Kegiatan\s*\(Miring\)|Kegiatan/i.test(headerText)
+      && /Uraian Barang\s*\/\s*Jasa/i.test(headerText)
+      && /Anggaran\s*\(Rp\)/i.test(headerText);
+    if (!isStructured) continue;
 
-    for (const line of lines) {
-      const fullText = normalizedPdfText(line.items.map(item => item.str).join(" "));
-      if (
-        !fullText
-        || /RKAS\s+(TAHUNAN|Tahunan)|DATA\s+TERSTRUKTUR|KODE\s+UTAMA|Kode\s+Utama/i.test(fullText)
-        || /Kertas Kerja|Halaman\s+\d+\s+dari\s+\d+|Komite Sekolah|Kepala Sekolah|Bendahara|NIP\./i.test(fullText)
-        || /^A\.\s+PENERIMAAN/i.test(fullText)
-        || /^B\.\s+BELANJA/i.test(fullText)
+    const bounds: Record<string, [number, number]> = {
+      kode_utama: [20, 66],
+      kegiatan_utama: [66, 174],
+      kode_sub: [174, 220],
+      sub_kegiatan: [220, 352],
+      kode_rekening: [352, 432],
+      kegiatan: [432, 556],
+      uraian: [556, 751.89],
+      anggaran: [751.89, 822],
+    };
+    const allItems = lines
+      .flatMap(line => line.items)
+      .filter(item => {
+        const y = item.transform[5] ?? 0;
+        const x = item.transform[4] ?? 0;
+        return y < 511.28 && y > 22 && x >= 20 && x <= 822;
+      });
+    const anchors = allItems
+      .filter(item => {
+        const x = item.transform[4] ?? 0;
+        const y = item.transform[5] ?? 0;
+        return x >= 20 && x < 75 && y > 22 && /^\d{2}\.\d{2}$/.test(normalizedPdfText(item.str));
+      })
+      .sort((a, b) => (b.transform[5] ?? 0) - (a.transform[5] ?? 0));
+
+    const uniqueAnchors: PdfTextItem[] = [];
+    for (const anchor of anchors) {
+      const y = anchor.transform[5] ?? 0;
+      if (!uniqueAnchors.some(item => Math.abs((item.transform[5] ?? 0) - y) < 3)) {
+        uniqueAnchors.push(anchor);
+      }
+    }
+
+    for (let index = 0; index < uniqueAnchors.length; index++) {
+      const anchor = uniqueAnchors[index];
+      const anchorY = anchor.transform[5] ?? 0;
+      const topY = index === 0 ? 511.28 : ((uniqueAnchors[index - 1].transform[5] ?? 0) + anchorY) / 2;
+      const bottomY = index === uniqueAnchors.length - 1
+        ? 22
+        : (anchorY + (uniqueAnchors[index + 1].transform[5] ?? 0)) / 2;
+
+      const columnText = (range: [number, number]) => normalizedPdfText(allItems
+        .filter(item => {
+          const x = item.transform[4] ?? 0;
+          const y = item.transform[5] ?? 0;
+          return x >= range[0] && x < range[1] && bottomY <= y && y < topY;
+        })
+        .sort((a, b) => {
+          const yDiff = (b.transform[5] ?? 0) - (a.transform[5] ?? 0);
+          if (Math.abs(yDiff) > 0.5) return yDiff;
+          return (a.transform[4] ?? 0) - (b.transform[4] ?? 0);
+        })
+        .map(item => item.str)
+        .join(" "));
+
+      const kodeUtama = columnText(bounds.kode_utama).match(/^\d{2}\.\d{2}$/)?.[0] ?? "";
+      const kegiatanUtama = columnText(bounds.kegiatan_utama);
+      const kodeSub = columnText(bounds.kode_sub).match(/\d{2}(?:\.\d{2})+/)?.[0] ?? "";
+      const subKegiatan = columnText(bounds.sub_kegiatan);
+      const kodeRekening = columnText(bounds.kode_rekening).match(/\d+(?:\.\d+)+/)?.[0] ?? "";
+      const kegiatan = columnText(bounds.kegiatan);
+      const uraianFull = columnText(bounds.uraian);
+      const uraian = uraianFull;
+      const anggaranText = columnText(bounds.anggaran);
+      const anggaranToken = anggaranText.match(/\d{1,3}(?:\.\d{3})*(?:,\d+)?|\d+/)?.[0] ?? "";
+      const anggaran = indonesianPdfNumber(anggaranToken);
+
+      if (!/^\d{2}\.\d{2}$/.test(kodeUtama)
+        || !/^\d{2}\.\d{2}\.\d{2}$/.test(kodeSub)
+        || !/^\d+(?:\.\d+)+$/.test(kodeRekening)
+        || anggaran <= 0
       ) continue;
 
-      const componentText = textItemsInColumn(line, componentX - 12, componentNameX - 8);
-      const componentNameText = textItemsInColumn(line, componentNameX - 8, subCodeX - 8);
-      const subText = textItemsInColumn(line, subCodeX - 12, subNameX - 8);
-      const subNameText = textItemsInColumn(line, subNameX - 8, accountX - 8);
-      const accountText = textItemsInColumn(line, accountX - 12, activityX - 8);
-      const activityText = textItemsInColumn(line, activityX - 8, uraianX - 8);
-      const uraianText = textItemsInColumn(line, uraianX - 8, budgetX - 8);
-      const budgetText = textItemsInColumn(line, budgetX - 8, Number.POSITIVE_INFINITY);
-
-      const componentMatch = componentText.match(/\b\d{2}\.\d{2}\b/)?.[0] ?? "";
-      const subMatch = subText.match(/\d{2}(?:\.\d{2})*/)?.[0] ?? "";
-      const normalizedSubCode = /^\d{2}(?:\.\d{2})+$/.test(subMatch)
-        ? subMatch
-        : subMatch.match(/^\d{2}\.\d{2}\.\d{2}$/)?.[0] ?? "";
-      const accountMatch = accountText.match(/\d+(?:\.\d+)+/)?.[0]
-        ?? fullText.match(/\d+(?:\.\d+)+/)?.[0]
-        ?? "";
-
-      if (componentMatch) {
-        componentCode = componentMatch;
-        if (componentNameText) componentName = componentNameText;
-      }
-      if (normalizedSubCode) {
-        subActivityCode = normalizedSubCode;
-        if (subNameText) subActivityName = subNameText;
-      }
-
-      if (!accountMatch) continue;
-      const activityName = activityText
-        || normalizedPdfText(line.items
-          .filter(isItalicPdfItem)
-          .filter(item => (item.transform[4] ?? 0) >= activityX - 8)
-          .filter(item => (item.transform[4] ?? 0) < uraianX)
-          .map(item => item.str)
-          .join(" "));
-      const uraianName = normalizedPdfText(
-        `${uraianText || ""}${budgetText && !uraianText ? ` ${budgetText}` : ""}`,
-      ).replace(/\d{1,3}(?:[.\s]\d{3})*(?:,\d+)?$/, "").trim();
-      const description = normalizedPdfText(
-        `${activityName ? `${activityName} ` : ""}${uraianName}`.trim(),
-      );
-      if (!description) continue;
-      const key = `${subActivityCode}|${accountMatch}|${description}`;
+      const key = `${kodeUtama}|${kodeSub}|${kodeRekening}|${uraian}|${anggaran}`;
       if (seen.has(key)) continue;
       seen.add(key);
       records.push({
-        activity_name: activityName || componentName,
-        sub_activity_name: subActivityName,
-        component_code: componentCode,
-        sub_activity_code: subActivityCode,
-        program_code: subActivityCode,
-        account_code: accountMatch,
-        item_description: description,
+        kode_utama: kodeUtama,
+        kegiatan_utama: kegiatanUtama,
+        kode_sub: kodeSub,
+        sub_kegiatan: subKegiatan,
+        kode_rekening: kodeRekening,
+        kegiatan,
+        uraian,
+        anggaran,
+        activity_name: kegiatanUtama,
+        sub_activity_name: subKegiatan,
+        component_code: kodeUtama,
+        sub_activity_code: kodeSub,
+        program_code: kodeSub,
+        account_code: kodeRekening,
+        item_description: uraian,
         quantity: 1,
         unit_name: "",
-        unit_price: indonesianPdfNumber(budgetText),
-        budget_amount: indonesianPdfNumber(budgetText),
+        unit_price: anggaran,
+        budget_amount: anggaran,
         source_name: sourceName,
       });
     }
@@ -675,12 +706,12 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       if (!match) return { ...monthly, sync_status: "Belum Cocok" as const };
       return {
         ...monthly,
-        activity_name: match.activity_name || monthly.activity_name,
-        sub_activity_name: match.sub_activity_name || monthly.sub_activity_name,
-        component_code: match.component_code || monthly.component_code,
-        sub_activity_code: match.sub_activity_code || monthly.sub_activity_code,
-        account_code: match.account_code || monthly.account_code,
-        budget_amount: monthly.budget_amount || match.budget_amount,
+        activity_name: match.kegiatan_utama || match.activity_name || monthly.activity_name,
+        sub_activity_name: match.sub_kegiatan || match.sub_activity_name || monthly.sub_activity_name,
+        component_code: match.kode_utama || match.component_code || monthly.component_code,
+        sub_activity_code: match.kode_sub || match.sub_activity_code || monthly.sub_activity_code,
+        account_code: match.kode_rekening || match.account_code || monthly.account_code,
+        budget_amount: monthly.budget_amount || match.anggaran || match.budget_amount,
         sync_status: "Tersinkron" as const,
       };
     });
@@ -878,7 +909,9 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
         };
       }).filter(row => row.item_description);
     } else if (/\.pdf$/i.test(file.name)) {
-      rows = parseAnnualRkasPdfLines(await readPdfPages(file), file.name);
+      const pages = await readPdfPages(file);
+      rows = parseAnnualRkasPdfLines(pages, file.name);
+      if (!rows.length) rows = parseRkasPdfLines(pages, file.name);
     }
     setRkasAnnualPreview(rows);
     setMessage(rows.length ? `${rows.length} baris RKAS Tahunan berhasil dibaca.` : "Tidak ada baris RKAS Tahunan yang terdeteksi.");
@@ -928,17 +961,25 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     const synchronized = rkasSyncPreview.length ? rkasSyncPreview : rkasAnnualPreview;
     if (!synchronized.length) return;
     const payload = synchronized.map(row => ({
-      activity_name: row.activity_name || "",
-      sub_activity_name: row.sub_activity_name || "",
-      component_code: row.component_code || "",
-      sub_activity_code: row.sub_activity_code || "",
-      program_code: row.program_code || row.sub_activity_code || "",
-      account_code: row.account_code.match(/\d+(?:\.\d+)+/)?.[0] ?? row.account_code,
-      item_description: row.item_description,
-      quantity: row.quantity,
-      unit_name: row.unit_name,
-      unit_price: row.unit_price,
-      budget_amount: row.budget_amount,
+      activity_name: row.kegiatan_utama || row.activity_name || "",
+      sub_activity_name: row.sub_kegiatan || row.sub_activity_name || "",
+      component_code: row.kode_utama || row.component_code || "",
+      sub_activity_code: row.kode_sub || row.sub_activity_code || "",
+      program_code: row.kode_sub || row.program_code || row.sub_activity_code || "",
+      account_code: (row.kode_rekening || row.account_code).match(/\d+(?:\.\d+)+/)?.[0] ?? row.account_code,
+      kode_utama: row.kode_utama || row.component_code || "",
+      kegiatan_utama: row.kegiatan_utama || row.activity_name || "",
+      kode_sub: row.kode_sub || row.sub_activity_code || "",
+      sub_kegiatan: row.sub_kegiatan || row.sub_activity_name || "",
+      kode_rekening: (row.kode_rekening || row.account_code).match(/\d+(?:\.\d+)+/)?.[0] ?? row.account_code,
+      kegiatan: row.kegiatan || "",
+      item_description: row.uraian || row.item_description,
+      uraian: row.uraian || row.item_description,
+      quantity: row.quantity || 1,
+      unit_name: row.unit_name || "",
+      unit_price: row.anggaran || row.unit_price,
+      budget_amount: row.anggaran || row.budget_amount,
+      anggaran: row.anggaran || row.budget_amount,
       source_name: row.source_name,
     }));
     const { data: existing } = await supabase
@@ -1219,16 +1260,18 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
                 <div className="lpj-rkas-preview">
                   <h4>Pratinjau RKAS Tahunan</h4>
                   <div className="lpj-rkas-preview-head lpj-rkas-annual-head">
-                    <span>Kegiatan Utama</span><span>Kode Sub</span><span>Sub Kegiatan</span><span>Kode Rekening</span><span>Kegiatan (Miring)</span><span>Anggaran</span><span></span>
+                    <span>Kode Utama</span><span>Kegiatan Utama</span><span>Kode Sub</span><span>Sub Kegiatan</span><span>Kode Rekening</span><span>Kegiatan (Miring)</span><span>Uraian Barang / Jasa</span><span>Anggaran (Rp)</span><span></span>
                   </div>
                   {rkasAnnualPreview.map((row, index) => (
                     <div className="lpj-rkas-preview-row lpj-rkas-annual-row" key={index}>
-                      <input aria-label="Kegiatan Utama" value={row.activity_name} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, activity_name: event.target.value } : item))} />
-                      <input aria-label="Kode Sub" value={row.sub_activity_code ?? ""} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_code: event.target.value, program_code: event.target.value } : item))} />
-                      <input aria-label="Sub Kegiatan" value={row.sub_activity_name ?? ""} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_activity_name: event.target.value } : item))} />
-                      <input aria-label="Kode Rekening" value={row.account_code} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, account_code: event.target.value } : item))} />
-                      <input aria-label="Uraian Barang/Jasa" value={row.item_description} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, item_description: event.target.value } : item))} />
-                      <input aria-label="Anggaran" type="number" min="0" value={row.budget_amount} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, budget_amount: Number(event.target.value), unit_price: Number(event.target.value) } : item))} />
+                      <input aria-label="Kode Utama" value={row.kode_utama ?? row.component_code ?? ""} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, kode_utama: event.target.value, component_code: event.target.value } : item))} />
+                      <input aria-label="Kegiatan Utama" value={row.kegiatan_utama ?? row.activity_name} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, kegiatan_utama: event.target.value, activity_name: event.target.value } : item))} />
+                      <input aria-label="Kode Sub" value={row.kode_sub ?? row.sub_activity_code ?? ""} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, kode_sub: event.target.value, sub_activity_code: event.target.value, program_code: event.target.value } : item))} />
+                      <input aria-label="Sub Kegiatan" value={row.sub_kegiatan ?? row.sub_activity_name ?? ""} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, sub_kegiatan: event.target.value, sub_activity_name: event.target.value } : item))} />
+                      <input aria-label="Kode Rekening" value={row.kode_rekening ?? row.account_code} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, kode_rekening: event.target.value, account_code: event.target.value } : item))} />
+                      <input aria-label="Kegiatan (Miring)" value={row.kegiatan ?? ""} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, kegiatan: event.target.value } : item))} />
+                      <input aria-label="Uraian Barang / Jasa" value={row.uraian ?? row.item_description} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, uraian: event.target.value, item_description: event.target.value } : item))} />
+                      <input aria-label="Anggaran (Rp)" type="number" min="0" value={row.anggaran ?? row.budget_amount} onChange={event => setRkasAnnualPreview(previous => previous.map((item, i) => i === index ? { ...item, anggaran: Number(event.target.value), budget_amount: Number(event.target.value), unit_price: Number(event.target.value) } : item))} />
                       <button type="button" className="lpj-icon-button" aria-label="Hapus baris" onClick={() => setRkasAnnualPreview(previous => previous.filter((_, i) => i !== index))}><Trash2 size={15} /></button>
                     </div>
                   ))}

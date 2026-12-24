@@ -43,7 +43,7 @@
 .lpj-reference-preview-row input,.lpj-rkas-preview-row input{width:100%;min-width:0;padding:7px;border:1px solid #dbe3ee;border-radius:6px}
 .lpj-rkas-import-options{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 12px}
 .lpj-rkas-preview h4{margin:8px 10px}
-.lpj-rkas-annual-head,.lpj-rkas-annual-row{grid-template-columns:150px 120px minmax(180px,1fr) 170px minmax(220px,1.4fr) 120px 42px;min-width:1060px}
+.lpj-rkas-annual-head,.lpj-rkas-annual-row{grid-template-columns:90px 150px 120px minmax(180px,1fr) 170px minmax(180px,1.2fr) minmax(220px,1.4fr) 120px 42px;min-width:1320px}
 .lpj-rkas-monthly-head,.lpj-rkas-monthly-row{grid-template-columns:90px 140px 170px minmax(220px,1.5fr) 90px 90px 120px 120px 42px;min-width:1160px}
 .lpj-rkas-sync-head,.lpj-rkas-sync-row{grid-template-columns:150px 180px minmax(180px,1fr) 170px minmax(260px,1.8fr) 110px;min-width:1200px;align-items:center}
 .lpj-rkas-sync-row{padding:8px 6px;border-top:1px solid #e2e8f0;font-size:12px}
