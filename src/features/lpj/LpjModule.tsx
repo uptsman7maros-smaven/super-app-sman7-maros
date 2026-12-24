@@ -131,7 +131,7 @@ function sanitizeHtml(value: string): string {
           return `${property}:${styleValue}`;
         }).filter(Boolean).join(";");
         if (styles) attrs.push(`style="${styles.replace(/"/g, "&quot;")}"`);
-      } else if (["colspan","rowspan","scope","width","height","class"].includes(name)) {
+      } else if (["colspan","rowspan","scope","width","height","class","alt"].includes(name)) {
         attrs.push(`${name}="${content.replace(/"/g, "&quot;")}"`);
       } else if (name === "src" && /^(https?:\/\/|\/(?!\/)|data:image\/(?:png|jpeg|gif|webp);base64,)/i.test(content)) {
         attrs.push(`src="${content.replace(/"/g, "&quot;")}"`);
@@ -242,6 +242,19 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     const timer = window.setTimeout(() => { void reload(); }, 0);
     return () => window.clearTimeout(timer);
   }, [isAllowed, reload]);
+
+  const templatePreviewHtml = useMemo(() => {
+    if (!selectedTemplate) return "";
+    const provinceLogoUrl = schoolSettings?.province_logo_url?.trim() || "/logo-provinsi-sulsel.svg";
+    const schoolLogoUrl = schoolSettings?.logo_url?.trim() || "/logo-sekolah.png";
+    const sampleKop = `<table style="width:100%;border-collapse:collapse"><tr><td style="width:18%;text-align:center"><img src="${provinceLogoUrl}" alt="Logo Provinsi Sulawesi Selatan" style="width:72px;height:72px;object-fit:contain"></td><td style="width:64%;text-align:center"><strong>UPT SMA NEGERI 7 MAROS</strong><br><span>Logo Sekolah &amp; Kop Surat</span></td><td style="width:18%;text-align:center"><img src="${schoolLogoUrl}" alt="Logo SMAN 7 Maros" style="width:72px;height:72px;object-fit:contain"></td></tr></table>`;
+    let preview = sanitizeHtml(selectedTemplate.html_content);
+    preview = preview
+      .replaceAll("{{logo_provinsi_url}}", `<img src="${provinceLogoUrl}" alt="Logo Provinsi Sulawesi Selatan" style="width:72px;height:72px;object-fit:contain">`)
+      .replaceAll("{{logo_sekolah_url}}", `<img src="${schoolLogoUrl}" alt="Logo SMAN 7 Maros" style="width:72px;height:72px;object-fit:contain">`)
+      .replaceAll("{{kop_sekolah}}", sampleKop);
+    return sanitizeHtml(preview);
+  }, [selectedTemplate, schoolSettings]);
 
   if (!isAllowed) {
     return <div className="lpj-forbidden">Anda tidak memiliki hak akses ke modul Laporan Pertanggung Jawaban.</div>;
@@ -403,13 +416,22 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     const officialsSnapshot = pkg.officials_snapshot as Record<string, Record<string, string>>;
     const itemRows = packageItems[pkg.id] ?? [];
     const schoolLetterhead = getSchoolLetterhead(schoolSettings, "1");
-    const kop = `<table style="width:100%;border-collapse:collapse"><tr><td style="width:20%;text-align:center"><img src="${schoolLetterhead.logo_url}" style="width:72px"></td><td style="text-align:center"><strong>${schoolLetterhead.school_name}</strong><br><span>${schoolSettings?.npsn ? `NPSN ${schoolSchoolNpsn(schoolSettings.npsn)}` : ""}</span><br><span>${schoolLetterhead.letterhead}</span></td></tr></table>`;
+    const provinceLogoUrl = schoolSettings?.province_logo_url?.trim() || "/logo-provinsi-sulsel.svg";
+    const schoolLogoUrl = schoolSettings?.logo_url?.trim() || "/logo-sekolah.png";
+    const kop = `<table style="width:100%;border-collapse:collapse"><tr><td style="width:18%;text-align:center"><img src="${escapeHtml(provinceLogoUrl)}" alt="Logo Provinsi Sulawesi Selatan" style="width:72px;height:72px;object-fit:contain"></td><td style="width:64%;text-align:center"><strong>${escapeHtml(schoolLetterhead.school_name)}</strong><br><span>${schoolSettings?.npsn ? `NPSN ${schoolSchoolNpsn(schoolSettings.npsn)}` : ""}</span><br><span>${escapeHtml(schoolLetterhead.letterhead)}</span></td><td style="width:18%;text-align:center"><img src="${escapeHtml(schoolLogoUrl)}" alt="Logo SMAN 7 Maros" style="width:72px;height:72px;object-fit:contain"></td></tr></table>`;
     const shortRows = itemRows.map((item, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(item.item_description)}</td><td>${item.quantity}</td><td>${escapeHtml(item.unit_name)}</td></tr>`).join("");
     const fullRows = itemRows.map((item, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(item.item_description)}</td><td>${item.quantity}</td><td>${escapeHtml(item.unit_name)}</td><td>${rupiah(item.unit_price)}</td><td>${rupiah(item.quantity * item.unit_price)}</td></tr>`).join("");
     const lampRows = itemRows.map((item, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(item.item_description)}</td><td>${pkg.np_number}</td><td>${item.quantity} ${escapeHtml(item.unit_name)}</td><td>${rupiah(item.unit_price)}</td><td>${rupiah(item.quantity * item.unit_price)}</td><td>${escapeHtml(item.keterangan)}</td></tr>`).join("");
     const principal = officialsSnapshot.kepala_sekolah ?? {};
-    const officialValues: Record<string, string> = {
+    const htmlFragments: Record<string, string> = {
       kop_sekolah: kop,
+      tabel_barang_singkat: shortRows,
+      tabel_barang_lengkap: fullRows,
+      tabel_barang_lampiran: lampRows,
+    };
+    const officialValues: Record<string, string> = {
+      logo_provinsi_url: provinceLogoUrl,
+      logo_sekolah_url: schoolLogoUrl,
       np_number: pkg.np_number,
       ftb_number: pkg.ftb_number,
       pb_number: pkg.pb_number,
@@ -431,9 +453,6 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       nama_penanggungjawab: officialsSnapshot.penanggungjawab_bosp?.full_name ?? officialsSnapshot.penanggungjawab_kegiatan?.full_name ?? "",
       nama_kepala_sekolah: principal.full_name ?? "",
       nip_kepala_sekolah: principal.nip ?? "",
-      tabel_barang_singkat: shortRows,
-      tabel_barang_lengkap: fullRows,
-      tabel_barang_lampiran: lampRows,
       jumlah_seluruhnya: rupiah(pkg.total_amount),
       terbilang: terbilang(pkg.total_amount),
       ppn_amount: rupiah(pkg.ppn_enabled ? pkg.ppn_amount : 0),
@@ -442,6 +461,7 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       keterangan_paket: pkg.package_title,
     };
     let html = template.html_content;
+    for (const [token, value] of Object.entries(htmlFragments)) html = html.replaceAll(`{{${token}}}`, value);
     for (const [token, value] of Object.entries(officialValues)) html = html.replaceAll(`{{${token}}}`, escapeHtml(value));
     return sanitizeHtml(html);
   };
@@ -670,9 +690,9 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
               <textarea className="lpj-html-editor" value={selectedTemplate.html_content} onChange={event => setSelectedTemplate({ ...selectedTemplate, html_content: event.target.value })} />
               <div className="lpj-preview">
                 <h3>Live Preview</h3>
-                <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(selectedTemplate.html_content) }} />
+                <div dangerouslySetInnerHTML={{ __html: templatePreviewHtml }} />
               </div>
-              <div className="lpj-token-list"><strong>Token dinamis:</strong> <code>{`{{np_number}} {{ftb_number}} {{pb_number}} {{bast_number}} {{pdb_number}} {{kwt_number}} {{rc_number}} {{kop_sekolah}} {{tabel_barang_singkat}} {{tabel_barang_lengkap}} {{tabel_barang_lampiran}} {{jumlah_seluruhnya}} {{terbilang}} {{tanggal_huruf}}`}</code></div>
+              <div className="lpj-token-list"><strong>Token dinamis:</strong> <code>{`{{logo_provinsi_url}} {{logo_sekolah_url}} {{np_number}} {{ftb_number}} {{pb_number}} {{bast_number}} {{pdb_number}} {{kwt_number}} {{rc_number}} {{kop_sekolah}} {{tabel_barang_singkat}} {{tabel_barang_lengkap}} {{tabel_barang_lampiran}} {{jumlah_seluruhnya}} {{terbilang}} {{tanggal_huruf}}`}</code></div>
             </div>
           ) : <p>Pilih template atau tambahkan jenis dokumen baru.</p>}
         </section>
@@ -682,7 +702,11 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
 }
 
 function escapeHtml(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function schoolSchoolNpsn(value: string): string {
