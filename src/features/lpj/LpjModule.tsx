@@ -40,6 +40,10 @@ type RkasItem = {
   kegiatan?: string;
   uraian?: string;
   anggaran?: number;
+  volume?: number;
+  satuan?: string;
+  tarif_harga?: number;
+  jumlah_total?: number;
 };
 type RkasSyncStatus = RkasItem & {
   sync_status: "Tersinkron" | "Belum Cocok";
@@ -96,6 +100,10 @@ type PdfTextItem = {
 type PdfTextLine = {
   y: number;
   items: PdfTextItem[];
+};
+
+type PdfTextPage = PdfTextLine[] & {
+  horizontalRowBounds?: Array<{ topY: number; bottomY: number }>;
 };
 
 function pdfTextLines(items: readonly unknown[]): PdfTextLine[] {
@@ -357,10 +365,24 @@ function parseAnnualRkasPdfLines(pages: PdfTextLine[][], sourceName: string): Rk
     for (let index = 0; index < uniqueAnchors.length; index++) {
       const anchor = uniqueAnchors[index];
       const anchorY = anchor.transform[5] ?? 0;
-      const topY = index === 0 ? 511.28 : ((uniqueAnchors[index - 1].transform[5] ?? 0) + anchorY) / 2;
-      const bottomY = index === uniqueAnchors.length - 1
-        ? 22
-        : (anchorY + (uniqueAnchors[index + 1].transform[5] ?? 0)) / 2;
+      const horizontalRowBounds = (lines as PdfTextPage).horizontalRowBounds ?? [];
+      const matchingBounds = horizontalRowBounds.filter(bound =>
+        bound.bottomY <= anchorY && anchorY <= bound.topY
+      );
+      const borderTop = matchingBounds
+        .map(bound => bound.topY)
+        .filter(top => top >= anchorY)
+        .sort((a, b) => a - b)[0];
+      const borderBottom = matchingBounds
+        .map(bound => bound.bottomY)
+        .filter(bottom => bottom <= anchorY)
+        .sort((a, b) => b - a)[0];
+      const topY = borderTop
+        ?? (index === 0 ? 511.28 : ((uniqueAnchors[index - 1].transform[5] ?? 0) + anchorY) / 2);
+      const bottomY = borderBottom
+        ?? (index === uniqueAnchors.length - 1
+          ? 22
+          : (anchorY + (uniqueAnchors[index + 1].transform[5] ?? 0)) / 2);
 
       const columnText = (range: [number, number]) => normalizedPdfText(allItems
         .filter(item => {
@@ -406,7 +428,7 @@ function parseAnnualRkasPdfLines(pages: PdfTextLine[][], sourceName: string): Rk
         kegiatan,
         uraian,
         anggaran,
-        activity_name: kegiatanUtama,
+        activity_name: kegiatan,
         sub_activity_name: subKegiatan,
         component_code: kodeUtama,
         sub_activity_code: kodeSub,
@@ -706,7 +728,7 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       if (!match) return { ...monthly, sync_status: "Belum Cocok" as const };
       return {
         ...monthly,
-        activity_name: match.kegiatan_utama || match.activity_name || monthly.activity_name,
+        activity_name: match.kegiatan || match.activity_name || monthly.activity_name,
         sub_activity_name: match.sub_kegiatan || match.sub_activity_name || monthly.sub_activity_name,
         component_code: match.kode_utama || match.component_code || monthly.component_code,
         sub_activity_code: match.kode_sub || match.sub_activity_code || monthly.sub_activity_code,
@@ -859,7 +881,33 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
       const page = await document.getPage(pageNumber);
       const content = await page.getTextContent();
-      pages.push(pdfTextLines(content.items));
+      const textPage = pdfTextLines(content.items) as PdfTextPage;
+      try {
+        const operatorList = await page.getOperatorList();
+        const horizontalRowBounds: Array<{ topY: number; bottomY: number }> = [];
+        for (let index = 0; index < operatorList.fnArray.length; index++) {
+          if (operatorList.fnArray[index] !== pdfjs.OPS.rectangle) continue;
+          const args = operatorList.argsArray[index];
+          if (!Array.isArray(args) || args.length < 4) continue;
+          const x = Number(args[0]) || 0;
+          const y = Number(args[1]) || 0;
+          const width = Number(args[2]) || 0;
+          const height = Number(args[3]) || 0;
+          if (x >= 20 && x <= 40 && width >= 760 && 0 <= height && height <= 3) {
+            horizontalRowBounds.push({
+              topY: y + height,
+              bottomY: y,
+            });
+          }
+        }
+        if (horizontalRowBounds.length) {
+          textPage.horizontalRowBounds = [...horizontalRowBounds]
+            .sort((a, b) => b.topY - a.topY);
+        }
+      } catch {
+        textPage.horizontalRowBounds = [];
+      }
+      pages.push(textPage);
     }
     return pages;
   };
@@ -961,26 +1009,18 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     const synchronized = rkasSyncPreview.length ? rkasSyncPreview : rkasAnnualPreview;
     if (!synchronized.length) return;
     const payload = synchronized.map(row => ({
-      activity_name: row.kegiatan_utama || row.activity_name || "",
+      activity_name: row.kegiatan || row.activity_name || "",
       sub_activity_name: row.sub_kegiatan || row.sub_activity_name || "",
       component_code: row.kode_utama || row.component_code || "",
       sub_activity_code: row.kode_sub || row.sub_activity_code || "",
       program_code: row.kode_sub || row.program_code || row.sub_activity_code || "",
       account_code: (row.kode_rekening || row.account_code).match(/\d+(?:\.\d+)+/)?.[0] ?? row.account_code,
-      kode_utama: row.kode_utama || row.component_code || "",
-      kegiatan_utama: row.kegiatan_utama || row.activity_name || "",
-      kode_sub: row.kode_sub || row.sub_activity_code || "",
-      sub_kegiatan: row.sub_kegiatan || row.sub_activity_name || "",
-      kode_rekening: (row.kode_rekening || row.account_code).match(/\d+(?:\.\d+)+/)?.[0] ?? row.account_code,
-      kegiatan: row.kegiatan || "",
       item_description: row.uraian || row.item_description,
-      uraian: row.uraian || row.item_description,
-      quantity: row.quantity || 1,
-      unit_name: row.unit_name || "",
-      unit_price: row.anggaran || row.unit_price,
-      budget_amount: row.anggaran || row.budget_amount,
-      anggaran: row.anggaran || row.budget_amount,
-      source_name: row.source_name,
+      quantity: row.volume ?? row.quantity ?? 0,
+      unit_name: row.satuan ?? row.unit_name ?? "",
+      unit_price: row.tarif_harga ?? row.unit_price ?? 0,
+      budget_amount: row.anggaran ?? row.jumlah_total ?? row.budget_amount ?? 0,
+      source_name: "BOSP Reguler",
     }));
     const { data: existing } = await supabase
       .from("lpj_rkas_items")
@@ -1320,7 +1360,9 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
               )}
 
               {(rkasAnnualPreview.length > 0 || rkasMonthlyPreview.length > 0) && <button type="button" className="lpj-primary" onClick={() => void saveRkasPreview()}>
-                Simpan RKAS ({rkasSyncPreview.filter(row => row.sync_status === "Tersinkron").length} tersinkron, {rkasSyncPreview.filter(row => row.sync_status === "Belum Cocok").length} belum cocok)
+                {rkasMonthlyPreview.length > 0
+                  ? `Simpan RKAS (${rkasSyncPreview.filter(row => row.sync_status === "Tersinkron").length} tersinkron, ${rkasSyncPreview.filter(row => row.sync_status === "Belum Cocok").length} belum cocok)`
+                  : `Simpan ${rkasAnnualPreview.length} baris RKAS Tahunan`}
               </button>}
             </article>
 
