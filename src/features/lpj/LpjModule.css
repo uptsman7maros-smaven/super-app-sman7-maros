@@ -82,13 +82,15 @@
   .lpj-receipt-signature div{min-width:0;width:calc(50% - 6px)}
 }
 
-.lpj-letterhead-image{width:100%;height:auto;max-height:45mm;object-fit:contain;display:block;margin:0 0 6mm}
+.lpj-letterhead-image{width:100%;height:auto;max-height:45mm;object-fit:contain;display:block;margin:0 0 5mm;border:none;background:transparent;mix-blend-mode:multiply}
 .lpj-letterhead-master{grid-column:1/-1}
+.lpj-letterhead-tip{margin:4px 0 10px;color:#475569;font-size:12px;line-height:1.5}
 .lpj-letterhead-upload-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:10px;margin:12px 0}
 .lpj-letterhead-upload-form>span{min-width:0;overflow-wrap:anywhere;color:#64748b;font-size:12px}
 .lpj-letterhead-list{display:grid;gap:10px}
 .lpj-letterhead-card{display:grid;grid-template-columns:minmax(180px,34%) minmax(0,1fr);align-items:center;gap:12px;padding:12px;border:1px solid #e2e8f0;border-radius:9px}
-.lpj-letterhead-card>img{display:block;width:100%;max-height:130px;object-fit:contain;background:#f8fafc}
+.lpj-letterhead-card>img{display:block;width:100%;max-height:130px;object-fit:contain;border:0;padding:0;background:transparent;box-shadow:none}
+.lpj-letterhead-card>.lpj-letterhead-master-preview{mix-blend-mode:multiply}
 .lpj-letterhead-details{display:grid;gap:8px;min-width:0}
 .lpj-letterhead-details label,.lpj-letterhead-override{display:flex;flex-direction:column;gap:5px;color:#475569;font-size:12px;font-weight:700}
 .lpj-letterhead-details input,.lpj-letterhead-override select{min-width:0;width:100%;box-sizing:border-box;padding:8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#172033}
@@ -104,6 +106,45 @@
 .lpj-template-live-preview{min-width:0;max-width:100%;overflow:auto}
 .lpj-letterhead-override{display:flex;align-items:center;gap:8px;margin:0 0 8mm;color:#475569;font-size:10pt;font-weight:700}
 .lpj-letterhead-override select{max-width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;background:#fff}
+.lpj-np-frame{box-sizing:border-box;min-height:290mm;display:flex;flex-direction:column;border:3px double #111;padding:2mm 3mm 5mm;font-family:"Times New Roman","Liberation Serif",serif;font-size:9.5pt;line-height:1.35;color:#111}
+.lpj-np-kop{width:100%;border-collapse:collapse;table-layout:fixed;text-align:center}
+.lpj-np-kop td{border:0;padding:0}
+.lpj-np-logo{width:18mm}
+.lpj-np-logo img{display:block;width:17mm;height:17mm;object-fit:contain;margin:auto}
+.lpj-np-kop-text{font-family:Arial,sans-serif;font-size:10pt;line-height:1.15}
+.lpj-np-kop-text strong,.lpj-np-kop-text b{font-size:10pt}
+.lpj-np-address{padding-top:1mm!important;text-align:center;font-family:Arial,sans-serif;font-size:7pt;line-height:1.15}
+.lpj-np-header{padding:1mm 0 2mm;border-bottom:1px solid #111}
+.lpj-np-title{margin:8mm 0 0;text-align:center;font-size:10pt;font-weight:bold;letter-spacing:2px}
+.lpj-np-number{margin:0 0 7mm;text-align:center;font-family:Arial,sans-serif;font-size:8pt}
+.lpj-np-red{color:#e00000}
+.lpj-np-parties{display:grid;grid-template-columns:14mm 5mm minmax(0,1fr);gap:1mm 0;margin:0 1mm 4mm;font-size:8.5pt}
+.lpj-np-recipient{grid-column:1/-1;display:grid;grid-template-columns:14mm 5mm minmax(0,1fr);margin-top:3mm}
+.lpj-np-recipient-details{grid-column:3;line-height:1.35}
+.lpj-np-body{margin:0 1mm 4mm;font-size:8.5pt}
+.lpj-np-items{width:90%!important;margin:0 auto 4mm;border-collapse:collapse;table-layout:fixed;font-family:Arial,sans-serif;font-size:8pt}
+.lpj-np-items th,.lpj-np-items td{height:5mm;border:1px solid #111;padding:.5mm 1mm;vertical-align:middle}
+.lpj-np-items th{text-align:center;font-weight:bold}
+.lpj-np-items th:nth-child(1),.lpj-np-items td:nth-child(1){width:8%;text-align:center}
+.lpj-np-items th:nth-child(2),.lpj-np-items td:nth-child(2){width:27%}
+.lpj-np-items th:nth-child(3),.lpj-np-items td:nth-child(3){width:12%;text-align:center}
+.lpj-np-items th:nth-child(4),.lpj-np-items td:nth-child(4){width:14%;text-align:center}
+.lpj-np-items th:nth-child(5),.lpj-np-items td:nth-child(5){width:39%}
+.lpj-np-closing{margin:0 1mm;font-size:8.5pt}
+.lpj-np-signature{margin:8mm 4mm 0 auto;width:48%;text-align:center;font-size:8.5pt}
+.lpj-np-signature-date{margin-bottom:5mm}
+.lpj-np-signature-title{min-height:12mm}
+.lpj-np-signer{display:inline-block;margin-top:3mm;border-bottom:1px solid #111;font-weight:bold}
+.lpj-np-signer-nip{font-size:7.5pt;text-align:left}
+.lpj-official-letterhead{width:100%;border:0;border-collapse:collapse;table-layout:fixed;margin:0}
+.lpj-official-letterhead td{border:0;padding:0}
+.lpj-official-letterhead-logo{width:25mm;text-align:center;vertical-align:middle}
+.lpj-official-letterhead-logo img{display:block;width:auto;height:22mm;max-width:22mm;object-fit:contain;margin:0 auto;border:0;background:transparent;box-shadow:none;padding:0}
+.lpj-official-letterhead-text{text-align:center;font-family:"Times New Roman","Liberation Serif",serif;line-height:1.15}
+.lpj-official-government,.lpj-official-school{font-size:13.5pt;font-weight:bold;text-transform:uppercase}
+.lpj-official-department{font-size:12.5pt;font-weight:bold;text-transform:uppercase}
+.lpj-official-address{margin-top:1mm;font-size:8.75pt;font-weight:normal}
+.lpj-official-letterhead-rule{height:0;border-bottom:2.5pt solid #0b2458;margin:0 0 4mm}
 
 @media(max-width:600px){
   .lpj-letterhead-upload-form{grid-template-columns:1fr}
