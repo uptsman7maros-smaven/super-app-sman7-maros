@@ -173,14 +173,25 @@ function templateLetterheadSelection(template: Template): string | null {
   return template.letterhead_id ?? null;
 }
 
-function letterheadMarkup(selection: string | null, letterheads: Letterhead[], settings: SchoolSettings | null): string {
+function letterheadMarkup(
+  selection: string | null,
+  letterheads: Letterhead[],
+  settings: SchoolSettings | null,
+  options: { insideSlot?: boolean; kuitansiSlot?: boolean } = {},
+): string {
   if (selection === SCHOOL_OFFICIAL_LETTERHEAD) {
     const provinceLogoUrl = settings?.province_logo_url?.trim() || "/logo-provinsi-sulsel.svg";
     const schoolLogoUrl = settings?.logo_url?.trim() || "/logo-sekolah.png";
-    return schoolOfficialLetterheadHtml(settings, provinceLogoUrl, schoolLogoUrl);
+    const markup = schoolOfficialLetterheadHtml(settings, provinceLogoUrl, schoolLogoUrl);
+    return options.kuitansiSlot
+      ? markup.replace(/<div class="lpj-official-letterhead-rule"><\/div>/, "")
+      : markup;
   }
   const letterhead = letterheads.find(item => item.id === selection);
-  return letterhead ? letterheadImageHtml(letterhead) : "";
+  if (!letterhead) return "";
+  return options.insideSlot
+    ? `<img class="lpj-letterhead-image" src="${escapeHtml(letterhead.image_url)}" alt="${escapeHtml(letterhead.name)}" style="mix-blend-mode:multiply;width:100%;max-height:40mm;object-fit:contain;display:block;margin:0;border:none;background:transparent">`
+    : letterheadImageHtml(letterhead);
 }
 
 function isItalicPdfItem(item: PdfTextItem): boolean {
@@ -882,10 +893,15 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
     const provinceLogoUrl = schoolSettings?.province_logo_url?.trim() || "/logo-provinsi-sulsel.svg";
     const schoolLogoUrl = schoolSettings?.logo_url?.trim() || "/logo-sekolah.png";
     const headerMarkup = letterheadMarkup(templateLetterheadSelection(selectedTemplate), letterheads, schoolSettings);
+    const headerSlotMarkup = letterheadMarkup(templateLetterheadSelection(selectedTemplate), letterheads, schoolSettings, {
+      insideSlot: true,
+      kuitansiSlot: selectedTemplate.code.toLocaleUpperCase("id-ID") === "KWT",
+    });
     let preview = sanitizeHtml(selectedTemplate.html_content);
     preview = preview
       .replaceAll("{{logo_provinsi_url}}", `<img src="${provinceLogoUrl}" alt="Logo Provinsi Sulawesi Selatan" style="width:72px;height:72px;object-fit:contain">`)
       .replaceAll("{{logo_sekolah_url}}", `<img src="${schoolLogoUrl}" alt="Logo SMAN 7 Maros" style="width:72px;height:72px;object-fit:contain">`)
+      .replaceAll("{{kop_surat}}", headerSlotMarkup)
       .replaceAll("{{kop_sekolah}}", headerMarkup)
       .replaceAll("{{kop_sekolah_np}}", headerMarkup)
       .replaceAll("{{nama_sekolah}}", schoolSettings?.school_name || "UPT SMA NEGERI 7 MAROS")
@@ -899,7 +915,8 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
       .replaceAll("{{tanggal_nota}}", "28 September 2026")
       .replaceAll("{{kegiatan}}", "Kegiatan")
       .replaceAll("{{sub_kegiatan}}", "Sub Kegiatan");
-    const hasHeaderToken = selectedTemplate.html_content.includes("{{kop_sekolah}}")
+    const hasHeaderToken = selectedTemplate.html_content.includes("{{kop_surat}}")
+      || selectedTemplate.html_content.includes("{{kop_sekolah}}")
       || selectedTemplate.html_content.includes("{{kop_sekolah_np}}");
     if (headerMarkup && !hasHeaderToken) {
       preview = `${headerMarkup}${preview}`;
@@ -1201,11 +1218,16 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
       ? templateLetterheadSelection(template)
       : letterheadOverride;
     const selectedKop = letterheadMarkup(selectedLetterheadId, letterheads, schoolSettings);
+    const selectedKopSlot = letterheadMarkup(selectedLetterheadId, letterheads, schoolSettings, {
+      insideSlot: true,
+      kuitansiSlot: template.code.toLocaleUpperCase("id-ID") === "KWT",
+    });
     const shortRows = itemRows.map((item, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(item.item_description)}</td><td>${item.quantity}</td><td>${escapeHtml(item.unit_name)}</td><td></td></tr>`).join("");
     const fullRows = itemRows.map((item, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(item.item_description)}</td><td>${item.quantity}</td><td>${escapeHtml(item.unit_name)}</td><td>${rupiah(item.unit_price)}</td><td>${rupiah(item.quantity * item.unit_price)}</td></tr>`).join("");
     const lampRows = itemRows.map((item, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(item.item_description)}</td><td>${pkg.np_number}</td><td>${item.quantity} ${escapeHtml(item.unit_name)}</td><td>${rupiah(item.unit_price)}</td><td>${rupiah(item.quantity * item.unit_price)}</td><td>${escapeHtml(item.keterangan)}</td></tr>`).join("");
     const principal = officialsSnapshot.kepala_sekolah ?? {};
     const htmlFragments: Record<string, string> = {
+      kop_surat: selectedKopSlot,
       kop_sekolah: selectedKop,
       kop_sekolah_np: selectedKop,
       tabel_barang_singkat: shortRows,
@@ -1249,7 +1271,8 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
       jabatan_penanggungjawab: officialsSnapshot.penanggungjawab_bosp?.position ?? "Penanggungjawab BOSP",
       ...overrides,
     };
-    const templateHasKopToken = template.html_content.includes("{{kop_sekolah}}")
+    const templateHasKopToken = template.html_content.includes("{{kop_surat}}")
+      || template.html_content.includes("{{kop_sekolah}}")
       || template.html_content.includes("{{kop_sekolah_np}}");
     let html = template.html_content;
     for (const [token, value] of Object.entries(htmlFragments)) html = html.replaceAll(`{{${token}}}`, value);
@@ -1596,26 +1619,36 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
             const receiptLetterheadMarkup = receiptTemplate
               ? letterheadMarkup(packageLetterheadId(selectedPackage, receiptTemplate), letterheads, schoolSettings)
               : "";
+            const receiptTemplatePreviewHtml = receiptTemplate?.html_content.includes("{{kop_surat}}")
+              ? buildDocument(receiptTemplate, selectedPackage, {
+                tujuan_pembayaran: receiptPurpose || selectedPackage.activity_name,
+                kegiatan: receiptPurpose || selectedPackage.activity_name,
+              }, packageLetterheadId(selectedPackage, receiptTemplate))
+              : null;
             return (
               <div className="lpj-receipt-preview">
-                <div className="lpj-receipt-sheet">
-                  {receiptLetterheadMarkup && <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(receiptLetterheadMarkup) }} />}
-                  <h3>KUITANSI</h3>
-                  <p><strong>Nomor:</strong> {selectedPackage.kwt_number}</p>
-                  <p><strong>Nilai:</strong> {rupiah(selectedPackage.total_amount)}</p>
-                  <p><strong>Terbilang:</strong> {terbilang(selectedPackage.total_amount)}</p>
-                  <p><strong>Untuk Pembayaran:</strong> {receiptPurpose || selectedPackage.activity_name}</p>
-                  <div className="lpj-receipt-signature">
-                    <div>
-                      <span>Bendahara BOSP</span>
-                      <strong>{officials.find(item => item.official_role === "bendahara_bosp")?.full_name || "-"}</strong>
+                {receiptTemplatePreviewHtml !== null
+                  ? <div className="lpj-preview-page lpj-preview-portrait lpj-receipt-template-preview" dangerouslySetInnerHTML={{ __html: receiptTemplatePreviewHtml }} />
+                  : (
+                    <div className="lpj-receipt-sheet">
+                      {receiptLetterheadMarkup && <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(receiptLetterheadMarkup) }} />}
+                      <h3>KUITANSI</h3>
+                      <p><strong>Nomor:</strong> {selectedPackage.kwt_number}</p>
+                      <p><strong>Nilai:</strong> {rupiah(selectedPackage.total_amount)}</p>
+                      <p><strong>Terbilang:</strong> {terbilang(selectedPackage.total_amount)}</p>
+                      <p><strong>Untuk Pembayaran:</strong> {receiptPurpose || selectedPackage.activity_name}</p>
+                      <div className="lpj-receipt-signature">
+                        <div>
+                          <span>Bendahara BOSP</span>
+                          <strong>{officials.find(item => item.official_role === "bendahara_bosp")?.full_name || "-"}</strong>
+                        </div>
+                        <div>
+                          <span>Rekanan</span>
+                          <strong>{(selectedPackage.vendor_snapshot as Record<string, string>)?.name || "-"}</strong>
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <span>Rekanan</span>
-                      <strong>{(selectedPackage.vendor_snapshot as Record<string, string>)?.name || "-"}</strong>
-                    </div>
-                  </div>
-                </div>
+                  )}
                 <div className="lpj-panel-heading">
                   <button type="button" className="lpj-primary" onClick={() => printDocument(selectedPackage, "KWT", {
                     tujuan_pembayaran: receiptPurpose || selectedPackage.activity_name,
@@ -1980,7 +2013,7 @@ function letterheadImageHtml(letterhead: Letterhead): string {
 function openPrintWindow(sections: string) {
   if (typeof document === "undefined") return;
   const printHtml = `<!doctype html><html><head><title>Cetak LPJ</title><style>
-@page lpj_f4_portrait{size:215mm 330mm;margin:12mm 14mm 14mm 14mm}
+@page lpj_f4_portrait{size:215mm 330mm;margin:14mm}
 @page lpj_f4_landscape{size:330mm 215mm;margin:12mm 14mm 12mm 14mm}
 *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;box-sizing:border-box}
 html,body{margin:0;padding:0;color:#111;font-family:"Times New Roman","Liberation Serif",serif;font-size:11pt;line-height:1.35}
