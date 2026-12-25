@@ -1085,9 +1085,13 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
     setTab("packages");
   };
 
-  const buildDocument = (template: Template, pkg: LpjPackage) => {
-    const vendor = pkg.vendor_snapshot as Record<string, string>;
-    const officialsSnapshot = pkg.officials_snapshot as Record<string, Record<string, string>>;
+  const buildDocument = (
+    template: Template,
+    pkg: LpjPackage,
+    overrides: Record<string, string> = {},
+  ) => {
+    const vendor = (pkg.vendor_snapshot ?? {}) as Record<string, string>;
+    const officialsSnapshot = (pkg.officials_snapshot ?? {}) as Record<string, Record<string, string>>;
     const itemRows = packageItems[pkg.id] ?? [];
     const schoolLetterhead = getSchoolLetterhead(schoolSettings, "1");
     const provinceLogoUrl = schoolSettings?.province_logo_url?.trim() || "/logo-provinsi-sulsel.svg";
@@ -1132,6 +1136,8 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
       pph_amount: rupiah(pkg.pph_enabled ? pkg.pph_amount : 0),
       kegiatan: pkg.activity_name,
       keterangan_paket: pkg.package_title,
+      tujuan_pembayaran: pkg.activity_name,
+      ...overrides,
     };
     let html = template.html_content;
     for (const [token, value] of Object.entries(htmlFragments)) html = html.replaceAll(`{{${token}}}`, value);
@@ -1160,14 +1166,18 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
     openPrintWindow(sections);
   };
 
-  const printDocument = (pkg: LpjPackage, templateCode: string) => {
+  const printDocument = (
+    pkg: LpjPackage,
+    templateCode: string,
+    overrides: Record<string, string> = {},
+  ) => {
     const template = templates.find(item =>
       item.is_active
       && item.code !== "RC"
       && item.code.toLocaleUpperCase("id-ID") === templateCode
     );
     if (!template) return;
-    openPrintWindow(`<section class="lpj-page lpj-${template.orientation}">${buildDocument(template, pkg)}</section>`);
+    openPrintWindow(`<section class="lpj-page lpj-${template.orientation}">${buildDocument(template, pkg, overrides)}</section>`);
   };
 
   const deletePackage = async () => {
@@ -1360,7 +1370,10 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
                   </div>
                 </div>
                 <div className="lpj-panel-heading">
-                  <button type="button" className="lpj-primary" onClick={() => printDocument(selectedPackage, "KWT")}>
+                  <button type="button" className="lpj-primary" onClick={() => printDocument(selectedPackage, "KWT", {
+                    tujuan_pembayaran: receiptPurpose || selectedPackage.activity_name,
+                    kegiatan: receiptPurpose || selectedPackage.activity_name,
+                  })}>
                     <Printer size={16} /> Cetak / Unduh Kuitansi
                   </button>
                 </div>
@@ -1628,8 +1641,8 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
   );
 }
 
-function escapeHtml(value: string): string {
-  return value
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -1641,9 +1654,8 @@ function schoolSchoolNpsn(value: string): string {
 }
 
 function openPrintWindow(sections: string) {
-  const printWindow = window.open("", "_blank", "noopener,noreferrer");
-  if (!printWindow) return;
-  printWindow.document.write(`<!doctype html><html><head><title>Cetak LPJ</title><style>
+  if (typeof document === "undefined") return;
+  const printHtml = `<!doctype html><html><head><title>Cetak LPJ</title><style>
 @page lpj-portrait{size:A4 portrait;margin:12mm 14mm}@page lpj-landscape{size:A4 landscape;margin:10mm 12mm}
 *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;box-sizing:border-box}
 body{margin:0;color:#111;font-family:"Times New Roman",serif;font-size:11pt}
@@ -1652,8 +1664,22 @@ body{margin:0;color:#111;font-family:"Times New Roman",serif;font-size:11pt}
 .lpj-table{width:100%;border-collapse:collapse}.lpj-table th,.lpj-table td{border:1px solid #111;padding:5px}.lpj-landscape-table{font-size:9pt}.lpj-rc-table{font-size:9pt}
 .lpj-sign-grid{display:flex;justify-content:space-around;text-align:center;margin-top:24px}.lpj-sign-grid>div{width:30%}
 @media print{body{width:100%}.lpj-page{break-inside:avoid}}
-</style></head><body>${sections}</body></html>`);
-  printWindow.document.close();
-  printWindow.focus();
-  window.setTimeout(() => printWindow.print(), 400);
+</style></head><body>${sections}</body></html>`;
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("title", "Cetak Laporan Pertanggung Jawaban");
+  iframe.style.position = "fixed";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  iframe.style.opacity = "0";
+  iframe.style.pointerEvents = "none";
+  iframe.setAttribute("srcdoc", printHtml);
+  document.body.appendChild(iframe);
+  iframe.onload = () => {
+    window.setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      window.setTimeout(() => iframe.remove(), 1000);
+    }, 400);
+  };
 }
