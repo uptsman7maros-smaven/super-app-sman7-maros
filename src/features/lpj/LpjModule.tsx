@@ -190,7 +190,7 @@ function letterheadMarkup(
   const letterhead = letterheads.find(item => item.id === selection);
   if (!letterhead) return "";
   return options.insideSlot
-    ? `<img class="lpj-letterhead-image" src="${escapeHtml(letterhead.image_url)}" alt="${escapeHtml(letterhead.name)}" style="mix-blend-mode:multiply;width:100%;max-height:40mm;object-fit:contain;display:block;margin:0;border:none;background:transparent">`
+    ? `<img class="lpj-letterhead-image" src="${escapeHtml(letterhead.image_url)}" alt="${escapeHtml(letterhead.name)}" style="width:100%;height:auto;max-height:40mm;object-fit:contain;display:block;margin:0 auto;border:none;background:transparent;mix-blend-mode:multiply">`
     : letterheadImageHtml(letterhead);
 }
 
@@ -739,6 +739,10 @@ function sanitizeHtml(value: string): string {
   return [...parsed.body.childNodes].map(walk).join("");
 }
 
+function containsTemplateToken(html: string, token: string): boolean {
+  return html.includes(token) || sanitizeHtml(html).includes(token);
+}
+
 export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUser; onBack?: () => void }) {
   const { schoolSettings } = useSchoolContext();
   const [tab, setTab] = useState<"packages" | "create" | "receipt" | "master" | "templates">("packages");
@@ -897,6 +901,7 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
       insideSlot: true,
       kuitansiSlot: selectedTemplate.code.toLocaleUpperCase("id-ID") === "KWT",
     });
+    const hasKopSuratToken = containsTemplateToken(selectedTemplate.html_content, "{{kop_surat}}");
     let preview = sanitizeHtml(selectedTemplate.html_content);
     preview = preview
       .replaceAll("{{logo_provinsi_url}}", `<img src="${provinceLogoUrl}" alt="Logo Provinsi Sulawesi Selatan" style="width:72px;height:72px;object-fit:contain">`)
@@ -914,8 +919,9 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
       .replaceAll("{{nip_penanggungjawab}}", "NIP. 000000000000000000")
       .replaceAll("{{tanggal_nota}}", "28 September 2026")
       .replaceAll("{{kegiatan}}", "Kegiatan")
-      .replaceAll("{{sub_kegiatan}}", "Sub Kegiatan");
-    const hasHeaderToken = selectedTemplate.html_content.includes("{{kop_surat}}")
+      .replaceAll("{{sub_kegiatan}}", "Sub Kegiatan")
+      .replaceAll("{{kop_surat}}", headerSlotMarkup);
+    const hasHeaderToken = hasKopSuratToken
       || selectedTemplate.html_content.includes("{{kop_sekolah}}")
       || selectedTemplate.html_content.includes("{{kop_sekolah_np}}");
     if (headerMarkup && !hasHeaderToken) {
@@ -1271,12 +1277,13 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
       jabatan_penanggungjawab: officialsSnapshot.penanggungjawab_bosp?.position ?? "Penanggungjawab BOSP",
       ...overrides,
     };
-    const templateHasKopToken = template.html_content.includes("{{kop_surat}}")
+    const templateHasKopToken = containsTemplateToken(template.html_content, "{{kop_surat}}")
       || template.html_content.includes("{{kop_sekolah}}")
       || template.html_content.includes("{{kop_sekolah_np}}");
     let html = template.html_content;
     for (const [token, value] of Object.entries(htmlFragments)) html = html.replaceAll(`{{${token}}}`, value);
     for (const [token, value] of Object.entries(officialValues)) html = html.replaceAll(`{{${token}}}`, escapeHtml(value));
+    html = html.replaceAll("{{kop_surat}}", selectedKopSlot);
     if (selectedKop && !templateHasKopToken) html = `${selectedKop}${html}`;
     return sanitizeHtml(html);
   };
@@ -1619,7 +1626,7 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
             const receiptLetterheadMarkup = receiptTemplate
               ? letterheadMarkup(packageLetterheadId(selectedPackage, receiptTemplate), letterheads, schoolSettings)
               : "";
-            const receiptTemplatePreviewHtml = receiptTemplate?.html_content.includes("{{kop_surat}}")
+            const receiptTemplatePreviewHtml = receiptTemplate && containsTemplateToken(receiptTemplate.html_content, "{{kop_surat}}")
               ? buildDocument(receiptTemplate, selectedPackage, {
                 tujuan_pembayaran: receiptPurpose || selectedPackage.activity_name,
                 kegiatan: receiptPurpose || selectedPackage.activity_name,
@@ -1890,7 +1897,7 @@ export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUse
                 <h3>Live Preview</h3>
                 <div className={`lpj-preview-page lpj-preview-${selectedTemplate.orientation}`} dangerouslySetInnerHTML={{ __html: templatePreviewHtml }} />
               </div>
-              <div className="lpj-token-list"><strong>Token dinamis:</strong> <code>{`{{logo_provinsi_url}} {{logo_sekolah_url}} {{kop_sekolah}} {{kop_sekolah_np}} {{np_number}} {{ftb_number}} {{pb_number}} {{bast_number}} {{pdb_number}} {{kwt_number}} {{nama_sekolah}} {{alamat_sekolah}} {{nama_rekanan}} {{alamat_rekanan}} {{hp_rekanan}} {{nama_penanggungjawab}} {{jabatan_penanggungjawab}} {{nip_penanggungjawab}} {{kegiatan}} {{sub_kegiatan}} {{tanggal_nota}} {{tanggal_huruf}} {{tabel_barang_singkat}} {{tabel_barang_lengkap}} {{tabel_barang_lampiran}} {{jumlah_seluruhnya}} {{terbilang}}`}</code></div>
+              <div className="lpj-token-list"><strong>Token dinamis:</strong> <code>{`{{logo_provinsi_url}} {{logo_sekolah_url}} {{kop_surat}} {{kop_sekolah}} {{kop_sekolah_np}} {{np_number}} {{ftb_number}} {{pb_number}} {{bast_number}} {{pdb_number}} {{kwt_number}} {{nama_sekolah}} {{alamat_sekolah}} {{nama_rekanan}} {{alamat_rekanan}} {{hp_rekanan}} {{nama_penanggungjawab}} {{jabatan_penanggungjawab}} {{nip_penanggungjawab}} {{kegiatan}} {{sub_kegiatan}} {{tanggal_nota}} {{tanggal_huruf}} {{tabel_barang_singkat}} {{tabel_barang_lengkap}} {{tabel_barang_lampiran}} {{jumlah_seluruhnya}} {{terbilang}}`}</code></div>
             </div>
           ) : <p>Pilih template atau tambahkan jenis dokumen baru.</p>}
         </section>
