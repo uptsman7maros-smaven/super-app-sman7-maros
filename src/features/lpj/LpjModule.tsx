@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, Printer, RefreshCw, Save, Trash2, Upload } from "lucide-react";
+import { ChevronLeft, Eye, Printer, Plus, RefreshCw, Save, Trash2, Upload, X } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useSchoolContext } from "../../context/useSchoolContext";
 import { getSchoolLetterhead } from "../../services/masterDataService";
@@ -48,6 +48,16 @@ type RkasItem = {
 type RkasSyncStatus = RkasItem & {
   sync_status: "Tersinkron" | "Belum Cocok";
 };
+const LPJ_PACKAGE_DOCUMENT_CODES = [
+  "NP",
+  "FTB",
+  "PB",
+  "PB_LAMP",
+  "BAST",
+  "BAST_LAMP",
+  "PDB",
+  "PDB_LAMP",
+] as const;
 type Vendor = { id?: string; name: string; tagline: string; address: string; phone: string; responsible_name: string; logo_url: string; is_active?: boolean };
 type Official = { id?: string; official_role: string; full_name: string; nip: string; position: string; is_active?: boolean };
 type Template = { id?: string; code: string; name: string; orientation: "portrait" | "landscape"; html_content: string; number_pattern: string; is_active: boolean; is_builtin?: boolean };
@@ -677,9 +687,9 @@ function sanitizeHtml(value: string): string {
   return [...parsed.body.childNodes].map(walk).join("");
 }
 
-export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
+export default function LpjModule({ currentUser, onBack }: { currentUser: LpjUser; onBack?: () => void }) {
   const { schoolSettings } = useSchoolContext();
-  const [tab, setTab] = useState<"packages" | "create" | "master" | "templates">("packages");
+  const [tab, setTab] = useState<"packages" | "create" | "receipt" | "master" | "templates">("packages");
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [packages, setPackages] = useState<LpjPackage[]>([]);
@@ -701,12 +711,17 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       BAST: "Nomor: {seq}/BAST/{unit}/{city}/{year}",
       PDB: "Nomor: {seq}/PDB/{unit}/{city}/{year}",
       KWT: "No. {seq}/KWT/{unit}/{city}/{year}",
-      RC: "No. {seq}/RC/{unit}/{city}/{year}",
     },
   });
   const [accountPreview, setAccountPreview] = useState<AccountCode[]>([]);
   const [rkasAnnualPreview, setRkasAnnualPreview] = useState<RkasItem[]>([]);
   const [rkasMonthlyPreview, setRkasMonthlyPreview] = useState<RkasItem[]>([]);
+  const [previewPackageId, setPreviewPackageId] = useState<string | null>(null);
+  const [previewDocumentCode, setPreviewDocumentCode] = useState<string>("ALL");
+  const [deletePackageTarget, setDeletePackageTarget] = useState<LpjPackage | null>(null);
+  const [deletingPackage, setDeletingPackage] = useState(false);
+  const [receiptPackageId, setReceiptPackageId] = useState("");
+  const [receiptPurpose, setReceiptPurpose] = useState("");
   const rkasSyncPreview = useMemo<RkasSyncStatus[]>(() => {
     return rkasMonthlyPreview.map(monthly => {
       let bestMatch: RkasItem | null = null;
@@ -1097,7 +1112,6 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
       bast_number: pkg.bast_number,
       pdb_number: pkg.pdb_number,
       kwt_number: pkg.kwt_number,
-      rc_number: pkg.rc_number,
       tanggal_huruf: tanggalHuruf(pkg.inspection_date || pkg.reception_date || pkg.note_order_date),
       nama_rekanan: vendor.name ?? "",
       tagline_rekanan: vendor.tagline ?? "",
@@ -1125,18 +1139,52 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
     return sanitizeHtml(html);
   };
 
-  const printPackage = (pkg: LpjPackage, templateCode?: string) => {
-    const selected = templateCode ? templates.find(template => template.code === templateCode) : null;
-    const chosen = selected ? [selected] : templates.filter(template => template.is_active);
-    const sections = chosen.map(template => `<section class="lpj-page lpj-${template.orientation}">${buildDocument(template, pkg)}</section>`).join("");
+  const getPackageTemplates = (includeKwitansi = false) => {
+    const allowedCodes = includeKwitansi
+      ? [...LPJ_PACKAGE_DOCUMENT_CODES, "KWT"] as readonly string[]
+      : LPJ_PACKAGE_DOCUMENT_CODES;
+    return allowedCodes
+      .map(code => templates.find(template =>
+        template.is_active
+        && template.code !== "RC"
+        && template.code.toLocaleUpperCase("id-ID") === code
+      ))
+      .filter((template): template is Template => Boolean(template));
+  };
+
+  const printPackage = (pkg: LpjPackage) => {
+    const chosen = getPackageTemplates(false);
+    const sections = chosen
+      .map(template => `<section class="lpj-page lpj-${template.orientation}">${buildDocument(template, pkg)}</section>`)
+      .join("");
     openPrintWindow(sections);
   };
 
-  const printAllPackages = () => {
-    const sections = packages.flatMap(pkg =>
-      templates.filter(template => template.is_active).map(template => `<section class="lpj-page lpj-${template.orientation}">${buildDocument(template, pkg)}</section>`)
-    ).join("");
-    openPrintWindow(sections);
+  const printDocument = (pkg: LpjPackage, templateCode: string) => {
+    const template = templates.find(item =>
+      item.is_active
+      && item.code !== "RC"
+      && item.code.toLocaleUpperCase("id-ID") === templateCode
+    );
+    if (!template) return;
+    openPrintWindow(`<section class="lpj-page lpj-${template.orientation}">${buildDocument(template, pkg)}</section>`);
+  };
+
+  const deletePackage = async () => {
+    if (!deletePackageTarget) return;
+    setDeletingPackage(true);
+    const { error } = await supabase.rpc("lpj_delete_package", {
+      p_package_id: deletePackageTarget.id,
+    });
+    setDeletingPackage(false);
+    if (error) {
+      setMessage(`Gagal menghapus paket LPJ: ${error.message}`);
+      return;
+    }
+    setDeletePackageTarget(null);
+    setPreviewPackageId(null);
+    setMessage(`Paket ${String(deletePackageTarget.sequence_number).padStart(3, "0")} berhasil dihapus beserta data barangnya.`);
+    await reload();
   };
 
   const saveTemplate = async () => {
@@ -1155,17 +1203,25 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
 
   return (
     <div className="lpj-module">
-      <header className="lpj-header">
-        <div>
-          <span className="lpj-eyebrow">Administrasi Keuangan</span>
-          <h1>Laporan Pertanggung Jawaban</h1>
+      <header className="lpj-topbar">
+        {onBack && (
+          <button type="button" className="lpj-back-button" onClick={onBack}>
+            <ChevronLeft size={18} /> Kembali ke Dashboard
+          </button>
+        )}
+        <div className="lpj-header">
+          <div>
+            <span className="lpj-eyebrow">Administrasi Keuangan</span>
+            <h1>Laporan Pertanggung Jawaban</h1>
+          </div>
+          <button type="button" className="lpj-secondary" onClick={() => void reload()}><RefreshCw size={16} /> Muat ulang</button>
         </div>
-        <button type="button" className="lpj-secondary" onClick={() => void reload()}><RefreshCw size={16} /> Muat ulang</button>
       </header>
 
       <nav className="lpj-tabs" aria-label="Tab LPJ">
         <button type="button" className={tab === "packages" ? "active" : ""} onClick={() => setTab("packages")}>Paket LPJ</button>
         <button type="button" className={tab === "create" ? "active" : ""} onClick={() => setTab("create")}>+ Buat Paket LPJ Baru</button>
+        <button type="button" className={tab === "receipt" ? "active" : ""} onClick={() => setTab("receipt")}>Kuitansi</button>
         {isAdmin && <button type="button" className={tab === "master" ? "active" : ""} onClick={() => setTab("master")}>Pengaturan / Master LPJ</button>}
         {isAdmin && <button type="button" className={tab === "templates" ? "active" : ""} onClick={() => setTab("templates")}>Template HTML</button>}
       </nav>
@@ -1177,7 +1233,6 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
           <div className="lpj-panel-heading">
             <h2>Daftar Paket LPJ</h2>
             <button type="button" className="lpj-primary" onClick={() => setTab("create")}><Plus size={16} /> Buat Paket</button>
-            <button type="button" className="lpj-secondary" onClick={printAllPackages}><Printer size={16} /> Cetak Semua Paket</button>
           </div>
           {loading ? <p>Memuat paket LPJ...</p> : (
             <div className="lpj-package-grid">
@@ -1190,9 +1245,12 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
                     <strong>{rupiah(pkg.total_amount)}</strong>
                   </div>
                   <div className="lpj-card-actions">
-                    {templates.filter(template => template.is_active).map(template => (
-                      <button type="button" key={template.id ?? template.code} onClick={() => printPackage(pkg, template.code)}>{template.name}</button>
-                    ))}
+                    <button type="button" className="lpj-secondary" onClick={() => {
+                      setPreviewPackageId(pkg.id);
+                      setPreviewDocumentCode("ALL");
+                    }}><Eye size={15} /> Lihat / Preview</button>
+                    <button type="button" className="lpj-primary" onClick={() => printPackage(pkg)}><Printer size={15} /> Cetak Paket</button>
+                    <button type="button" className="lpj-danger" onClick={() => setDeletePackageTarget(pkg)}><Trash2 size={15} /> Hapus</button>
                   </div>
                 </article>
               ))}
@@ -1258,6 +1316,57 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
           </div>
 
           <div className="lpj-form-actions"><button type="button" className="lpj-primary" onClick={() => void createPackage()}><Save size={16} /> Simpan & Buat Paket</button></div>
+        </section>
+      )}
+
+      {tab === "receipt" && (
+        <section className="lpj-panel lpj-receipt">
+          <h2>Kuitansi</h2>
+          <div className="lpj-receipt-form">
+            <label>Pilih Paket LPJ
+              <select value={receiptPackageId} onChange={event => setReceiptPackageId(event.target.value)}>
+                <option value="">-- Pilih Paket LPJ --</option>
+                {packages.map(pkg => (
+                  <option key={pkg.id} value={pkg.id}>
+                    {String(pkg.sequence_number).padStart(3, "0")} - {pkg.activity_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>Tujuan Pembayaran
+              <input value={receiptPurpose} onChange={event => setReceiptPurpose(event.target.value)} placeholder="Contoh: Pembayaran belanja bahan dan perlengkapan" />
+            </label>
+          </div>
+          {receiptPackageId && (() => {
+            const selectedPackage = packages.find(pkg => pkg.id === receiptPackageId);
+            if (!selectedPackage) return null;
+            return (
+              <div className="lpj-receipt-preview">
+                <div className="lpj-receipt-sheet">
+                  <h3>KUITANSI</h3>
+                  <p><strong>Nomor:</strong> {selectedPackage.kwt_number}</p>
+                  <p><strong>Nilai:</strong> {rupiah(selectedPackage.total_amount)}</p>
+                  <p><strong>Terbilang:</strong> {terbilang(selectedPackage.total_amount)}</p>
+                  <p><strong>Untuk Pembayaran:</strong> {receiptPurpose || selectedPackage.activity_name}</p>
+                  <div className="lpj-receipt-signature">
+                    <div>
+                      <span>Bendahara BOSP</span>
+                      <strong>{officials.find(item => item.official_role === "bendahara_bosp")?.full_name || "-"}</strong>
+                    </div>
+                    <div>
+                      <span>Rekanan</span>
+                      <strong>{(selectedPackage.vendor_snapshot as Record<string, string>)?.name || "-"}</strong>
+                    </div>
+                  </div>
+                </div>
+                <div className="lpj-panel-heading">
+                  <button type="button" className="lpj-primary" onClick={() => printDocument(selectedPackage, "KWT")}>
+                    <Printer size={16} /> Cetak / Unduh Kuitansi
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </section>
       )}
 
@@ -1406,7 +1515,7 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
               <label>Kode Kota/Wilayah<input value={settings.city_code} onChange={event => setSettings({ ...settings, city_code: event.target.value })} /></label>
               <label>PPN Default (%)<input type="number" step="0.01" value={settings.default_ppn_rate} onChange={event => setSettings({ ...settings, default_ppn_rate: Number(event.target.value) })} /></label>
               <label>PPh 22 Default (%)<input type="number" step="0.01" value={settings.default_pph_rate} onChange={event => setSettings({ ...settings, default_pph_rate: Number(event.target.value) })} /></label>
-              {(["NP","FTB","PB","BAST","PDB","KWT","RC"] as const).map(code => (
+              {(["NP","FTB","PB","BAST","PDB","KWT"] as const).map(code => (
                 <label key={code}>Pola Nomor {code}<input value={settings.number_patterns[code]} onChange={event => setSettings({
                   ...settings,
                   number_patterns: { ...settings.number_patterns, [code]: event.target.value },
@@ -1422,7 +1531,9 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
         <section className="lpj-panel lpj-template-editor">
           <div className="lpj-template-sidebar">
             <button type="button" className="lpj-primary" onClick={addTemplate}><Plus size={15} /> Tambah Jenis Surat</button>
-            {templates.map(template => <button type="button" key={template.id ?? template.code} className={selectedTemplate?.code === template.code ? "active" : ""} onClick={() => setSelectedTemplate(template)}>{template.name}<small>{template.orientation}</small></button>)}
+            {templates
+              .filter(template => template.code.toLocaleUpperCase("id-ID") !== "RC")
+              .map(template => <button type="button" key={template.id ?? template.code} className={selectedTemplate?.code === template.code ? "active" : ""} onClick={() => setSelectedTemplate(template)}>{template.name}<small>{template.orientation}</small></button>)}
           </div>
           {selectedTemplate ? (
             <div className="lpj-template-workspace">
@@ -1438,10 +1549,80 @@ export default function LpjModule({ currentUser }: { currentUser: LpjUser }) {
                 <h3>Live Preview</h3>
                 <div dangerouslySetInnerHTML={{ __html: templatePreviewHtml }} />
               </div>
-              <div className="lpj-token-list"><strong>Token dinamis:</strong> <code>{`{{logo_provinsi_url}} {{logo_sekolah_url}} {{np_number}} {{ftb_number}} {{pb_number}} {{bast_number}} {{pdb_number}} {{kwt_number}} {{rc_number}} {{kop_sekolah}} {{tabel_barang_singkat}} {{tabel_barang_lengkap}} {{tabel_barang_lampiran}} {{jumlah_seluruhnya}} {{terbilang}} {{tanggal_huruf}}`}</code></div>
+              <div className="lpj-token-list"><strong>Token dinamis:</strong> <code>{`{{logo_provinsi_url}} {{logo_sekolah_url}} {{np_number}} {{ftb_number}} {{pb_number}} {{bast_number}} {{pdb_number}} {{kwt_number}} {{kop_sekolah}} {{tabel_barang_singkat}} {{tabel_barang_lengkap}} {{tabel_barang_lampiran}} {{jumlah_seluruhnya}} {{terbilang}} {{tanggal_huruf}}`}</code></div>
             </div>
           ) : <p>Pilih template atau tambahkan jenis dokumen baru.</p>}
         </section>
+      )}
+
+      {previewPackageId && (() => {
+        const previewPackage = packages.find(pkg => pkg.id === previewPackageId);
+        if (!previewPackage) return null;
+        const packageTemplates = getPackageTemplates(false);
+        const visibleTemplates = previewDocumentCode === "ALL"
+          ? packageTemplates
+          : packageTemplates.filter(template =>
+              template.code.toLocaleUpperCase("id-ID") === previewDocumentCode
+            );
+        return (
+          <div className="lpj-modal-backdrop" role="presentation">
+            <div className="lpj-package-modal" role="dialog" aria-modal="true" aria-label="Preview paket LPJ">
+              <div className="lpj-modal-header">
+                <div>
+                  <span className="lpj-eyebrow">Preview Paket</span>
+                  <h2>Paket {String(previewPackage.sequence_number).padStart(3, "0")} · {previewPackage.activity_name}</h2>
+                </div>
+                <button type="button" className="lpj-icon-button" aria-label="Tutup preview" onClick={() => setPreviewPackageId(null)}><X size={18} /></button>
+              </div>
+              <nav className="lpj-preview-tabs" aria-label="Dokumen paket">
+                <button type="button" className={previewDocumentCode === "ALL" ? "active" : ""} onClick={() => setPreviewDocumentCode("ALL")}>Semua 8 Dokumen</button>
+                {packageTemplates.map((template, index) => (
+                  <button
+                    type="button"
+                    key={template.id ?? template.code}
+                    className={previewDocumentCode === template.code ? "active" : ""}
+                    onClick={() => setPreviewDocumentCode(template.code)}
+                  >
+                    {index + 1}. {template.name}
+                    <small>{template.orientation === "landscape" ? "Landscape" : "Portrait"}</small>
+                  </button>
+                ))}
+              </nav>
+              <div className="lpj-preview-toolbar">
+                <span>{visibleTemplates.length} dokumen · Urutan NP, FTB, PB, Lampiran PB, BAST, Lampiran BAST, PDB, Lampiran PDB</span>
+                <button type="button" className="lpj-primary" onClick={() => printPackage(previewPackage)}><Printer size={16} /> Cetak Paket</button>
+              </div>
+              <div className="lpj-package-preview-pages">
+                {visibleTemplates.map(template => (
+                  <section key={template.id ?? template.code} className={`lpj-preview-page lpj-preview-${template.orientation}`}>
+                    <div className="lpj-preview-page-meta">
+                      <strong>{template.name}</strong>
+                      <span>{template.orientation === "landscape" ? "Landscape" : "Portrait"}</span>
+                    </div>
+                    <div dangerouslySetInnerHTML={{ __html: buildDocument(template, previewPackage) }} />
+                  </section>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {deletePackageTarget && (
+        <div className="lpj-modal-backdrop" role="presentation">
+          <div className="lpj-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="lpj-delete-title">
+            <h2 id="lpj-delete-title">Hapus Paket LPJ?</h2>
+            <p>
+              Paket <strong>{String(deletePackageTarget.sequence_number).padStart(3, "0")} · {deletePackageTarget.activity_name}</strong> beserta seluruh baris barangnya akan dihapus permanen.
+            </p>
+            <div className="lpj-confirm-actions">
+              <button type="button" className="lpj-secondary" disabled={deletingPackage} onClick={() => setDeletePackageTarget(null)}>Batal</button>
+              <button type="button" className="lpj-danger" disabled={deletingPackage} onClick={() => void deletePackage()}>
+                {deletingPackage ? "Menghapus..." : "Ya, Hapus Paket"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

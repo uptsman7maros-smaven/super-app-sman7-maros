@@ -3598,7 +3598,7 @@ const moduleFullscreenComponents: Partial<Record<string, ReactNode>> = {
   "Inventaris": <Inventaris userRole={currentUser.role} additionalRoles={currentUser.additional_roles} />,
   "Keuangan": <KeuanganDigital userRole={currentUser.role} />,
   "Persuratan": <PersuratanModule currentUser={currentUser} onBack={() => setActivePage(letterReturnPage)} initialStudentPrefill={parentLetterPrefill} onStudentPrefillHandled={handleStudentPrefillHandled} />,
-  "Laporan Pertanggung Jawaban": <LpjModule currentUser={{ id: currentUser.id, role: currentUser.role, full_name: currentUser.full_name, username: currentUser.username }} />,
+  "Laporan Pertanggung Jawaban": <LpjModule currentUser={{ id: currentUser.id, role: currentUser.role, full_name: currentUser.full_name, username: currentUser.username }} onBack={() => setActivePage("Dashboard")} />,
   "Akademik": <Akademik currentUser={currentUser} userRole={currentUser.role} />,
   "SMAVEN Learn": <SmavenLearn currentUser={currentUser} userRole={currentUser.role} userName={currentUser.full_name} />,
   "Kesiswaan": <KesiswaanBK key="kesiswaan" currentUser={currentUser} userRole={currentUser.role} module="kesiswaan" canAccessKesiswaan={canAccessKesiswaan} onOpenParentLetter={openParentLetter} />,
@@ -3630,7 +3630,7 @@ if (moduleStatuses[activePage] === "active" && moduleFullscreenComponents[active
           loginSessionId={loginSessionId}
         />
       )}
-      {activePage !== "Persuratan" && <button type="button" className="module-fullscreen-back" onClick={() => setActivePage("Dashboard")}>
+      {activePage !== "Persuratan" && activePage !== "Laporan Pertanggung Jawaban" && <button type="button" className="module-fullscreen-back" onClick={() => setActivePage("Dashboard")}>
         <ChevronLeft size={18} /> Kembali ke Dashboard
       </button>}
       {activePage === "Pemilihan OSIS"
