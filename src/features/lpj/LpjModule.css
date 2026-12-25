@@ -81,3 +81,34 @@
   .lpj-receipt-signature{flex-wrap:wrap;gap:12px}
   .lpj-receipt-signature div{min-width:0;width:calc(50% - 6px)}
 }
+
+.lpj-letterhead-image{width:100%;height:auto;max-height:45mm;object-fit:contain;display:block;margin:0 0 6mm}
+.lpj-letterhead-master{grid-column:1/-1}
+.lpj-letterhead-upload-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:10px;margin:12px 0}
+.lpj-letterhead-upload-form>span{min-width:0;overflow-wrap:anywhere;color:#64748b;font-size:12px}
+.lpj-letterhead-list{display:grid;gap:10px}
+.lpj-letterhead-card{display:grid;grid-template-columns:minmax(180px,34%) minmax(0,1fr);align-items:center;gap:12px;padding:12px;border:1px solid #e2e8f0;border-radius:9px}
+.lpj-letterhead-card>img{display:block;width:100%;max-height:130px;object-fit:contain;background:#f8fafc}
+.lpj-letterhead-details{display:grid;gap:8px;min-width:0}
+.lpj-letterhead-details label,.lpj-letterhead-override{display:flex;flex-direction:column;gap:5px;color:#475569;font-size:12px;font-weight:700}
+.lpj-letterhead-details input,.lpj-letterhead-override select{min-width:0;width:100%;box-sizing:border-box;padding:8px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#172033}
+.lpj-template-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+.lpj-preview-page{box-sizing:border-box;width:215mm;min-height:330mm;margin:0 auto 18px;padding:12mm 14mm 14mm;background:#fff;box-shadow:0 8px 26px rgba(15,23,42,.16);overflow:visible;font-family:"Times New Roman","Liberation Serif",serif;font-size:11pt;line-height:1.35}
+.lpj-preview-page h1,.lpj-preview-page h2,.lpj-preview-page h3,.lpj-preview-page h4{font-size:13pt;font-weight:700}
+.lpj-preview-page table{width:100%;border-collapse:collapse;table-layout:auto;font-size:10pt}
+.lpj-preview-page td,.lpj-preview-page th{padding:1.5mm 2.5mm;break-inside:avoid}
+.lpj-preview-page .lpj-sign-grid,.lpj-preview-page .lpj-sign-grid>div{break-inside:avoid}
+.lpj-preview-landscape{box-sizing:border-box;width:330mm;min-height:215mm;padding:12mm 14mm;overflow:visible}
+.lpj-preview-page-meta{font-family:Arial,sans-serif;font-size:10pt;line-height:1.2}
+.lpj-package-preview-pages{overflow:auto}
+.lpj-template-live-preview{min-width:0;max-width:100%;overflow:auto}
+.lpj-letterhead-override{display:flex;align-items:center;gap:8px;margin:0 0 8mm;color:#475569;font-size:10pt;font-weight:700}
+.lpj-letterhead-override select{max-width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;background:#fff}
+
+@media(max-width:600px){
+  .lpj-letterhead-upload-form{grid-template-columns:1fr}
+  .lpj-letterhead-card{grid-template-columns:1fr}
+  .lpj-letterhead-card>img{max-height:100px}
+  .lpj-preview-page{width:215mm;min-height:330mm}
+  .lpj-preview-landscape{width:330mm;min-height:215mm}
+}
